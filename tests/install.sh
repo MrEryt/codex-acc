@@ -23,7 +23,7 @@ cp "$binary" "$HOME/$asset"
 (cd "$HOME" && sha256sum "$asset" > checksums.txt)
 sh install.sh
 cmp "$bin" "$binary"
-"$bin" --version
+"$bin" -v
 echo broken >> "$HOME/$asset"
 if "$bin" update; then echo "Corrupt download accepted" >&2; exit 1; fi
 cmp "$bin" "$binary"

@@ -26,7 +26,7 @@ grep "  codex-acc-linux-$(uname -m)$" checksums.txt | sha256sum --check - &&
 ### Manage the installation
 
 ```sh
-codex-acc --version
+codex-acc -v
 codex-acc update
 codex-acc uninstall
 ```

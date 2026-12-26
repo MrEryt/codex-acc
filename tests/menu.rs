@@ -275,3 +275,15 @@ fn current_is_focusable_and_escape_cancels_name() {
     assert_eq!(tcgetattr(&slave).unwrap(), settings);
     assert!(!f.log.exists() && !f.saved("partial").exists());
 }
+
+#[test]
+fn version_flags_work_without_a_profile() {
+    let f = Fixture::new();
+    for flag in ["-v", "-V", "--version"] {
+        assert_eq!(
+            f.invoke(&[flag], "", None),
+            concat!("codex-acc ", env!("CARGO_PKG_VERSION"), "\n")
+        );
+    }
+    assert!(!f.home.join(".codex-account").exists());
+}
