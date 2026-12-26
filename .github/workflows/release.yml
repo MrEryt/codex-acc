@@ -1,0 +1,45 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check release tag
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          test "$GITHUB_REF_NAME" = "v$version"
+      - name: Test
+        run: |
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo fmt --check
+      - name: Build static binaries
+        run: |
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          mkdir dist
+          for arch in x86_64 aarch64; do
+            target="$arch-unknown-linux-musl"
+            cargo build --locked --release --target "$target"
+            cp "target/$target/release/codex-acc" "dist/codex-acc-linux-$arch"
+          done
+          sh tests/install.sh dist/codex-acc-linux-x86_64
+          cd dist
+          test "$(./codex-acc-linux-x86_64 --version)" = "codex-acc ${GITHUB_REF_NAME#v}"
+          sha256sum codex-acc-linux-* > checksums.txt
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*

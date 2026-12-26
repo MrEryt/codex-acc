@@ -1,3 +1,4 @@
+mod install;
 mod store;
 mod ui;
 
@@ -104,11 +105,31 @@ fn menu(store: &Store) -> Result<()> {
 fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let command = args.first().map(String::as_str).unwrap_or("");
-    if matches!(command, "-h" | "--help" | "help") {
-        println!(
-            "codex-acc [list | current | save NAME | switch NAME | NAME]\nRun without arguments for the interactive menu. Only the menu restarts Codex."
-        );
-        return Ok(());
+    match command {
+        "-V" | "--version" => {
+            println!("codex-acc {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        "-h" | "--help" | "help" => {
+            println!(
+                "codex-acc [list | current | save NAME | switch NAME | NAME]
+Run without arguments for the interactive menu. Only the menu restarts Codex.
+
+  --version   Show the installed version
+  update      Install the latest release in ~/.local/bin
+  uninstall   Remove the installed executable and keep all profiles"
+            );
+            return Ok(());
+        }
+        "update" | "uninstall" => {
+            ensure!(args.len() == 1, "Usage: codex-acc {command}");
+            return if command == "update" {
+                install::update()
+            } else {
+                install::uninstall()
+            };
+        }
+        _ => {}
     }
     let store = Store::open()?;
     let _lock = if matches!(command, "list" | "current") {
