@@ -4,3 +4,5 @@ backups/
 auth.json
 *.auth.json
 __pycache__/
+
+/target/

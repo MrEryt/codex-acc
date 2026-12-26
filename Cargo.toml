@@ -1,0 +1,19 @@
+[package]
+name = "codex-acc"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "Interactive account switcher for the Codex CLI"
+
+[dependencies]
+anyhow = "1"
+crossterm = "0.29"
+serde_json = "1"
+tempfile = "3"
+
+[dev-dependencies]
+nix = { version = "0.30", features = ["term", "poll"] }
+
+[profile.release]
+strip = true

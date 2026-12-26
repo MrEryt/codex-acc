@@ -4,15 +4,17 @@ Switch between Codex accounts from a terminal menu. The menu uses the same saved
 
 ## Getting started
 
-On Linux, install Python 3.10+ with curses, Bash, GNU coreutils, and the Codex CLI. Configure Codex to store credentials in a file (`cli_auth_credentials_store = "file"` in `~/.codex/config.toml`).
+The Linux release is a single executable. Install the Codex CLI and configure file-based credentials with `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`. Keep `codex` on your PATH for login and daemon restarts.
 
-Run `./codex-acc` from the project directory. To launch it from anywhere, make sure `~/.local/bin` is on your PATH and create a symlink.
+To build from source, use Rust 1.89 or later with Cargo. If you installed Rust through rustup without modifying your shell profile, run `. "$HOME/.cargo/env"` first. From the project directory, build and install the executable into a directory on your PATH.
 
 ```bash
-mkdir -p ~/.local/bin
-ln -s "$PWD/codex-acc" ~/.local/bin/codex-acc
+cargo build --release --locked
+install -Dm755 target/release/codex-acc ~/.local/bin/codex-acc
 codex-acc
 ```
+
+Repeat the build and install steps to update the installed copy. Use `cargo run --locked` to try local changes directly.
 
 ## First launch
 
@@ -51,6 +53,6 @@ Files in `~/.codex/.codex-account/accounts/` contain secrets. Keep them out of G
 
 ## Command line and tests
 
-The bundled Bash script handles commands such as `codex-acc current`, `codex-acc list`, `codex-acc save work`, and `codex-acc switch personal`. Only the interactive menu automatically restarts the daemon.
+Run `codex-acc current` or `codex-acc list` to inspect profiles. Use `codex-acc save work` to save or overwrite a profile and `codex-acc switch personal` (or `codex-acc personal`) to activate one. Only the interactive menu automatically restarts the daemon.
 
-Run `python3 -m unittest -v` to test with temporary profiles and a stand-in for the Codex CLI.
+Run `cargo test --locked` to test with temporary profiles, a simulated Codex CLI, and a pseudoterminal.
