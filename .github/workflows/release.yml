@@ -2,44 +2,78 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            asset: codex-acc-linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            asset: codex-acc-linux-aarch64
+          - runner: macos-26-intel
+            target: x86_64-apple-darwin
+            asset: codex-acc-macos-x86_64
+          - runner: macos-26
+            target: aarch64-apple-darwin
+            asset: codex-acc-macos-aarch64
+    runs-on: ${{ matrix.runner }}
     env:
+      TARGET: ${{ matrix.target }}
+      ASSET: ${{ matrix.asset }}
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check release tag
-        run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
-          test "$GITHUB_REF_NAME" = "v$version"
-      - name: Test
+      - name: Test on the host
         run: |
           cargo test --locked
           cargo clippy --locked --all-targets -- -D warnings
           cargo fmt --check
-      - name: Build static binaries
+      - name: Build and verify the release binary
         run: |
-          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-          mkdir dist
-          for arch in x86_64 aarch64; do
-            target="$arch-unknown-linux-musl"
-            cargo build --locked --release --target "$target"
-            cp "target/$target/release/codex-acc" "dist/codex-acc-linux-$arch"
-          done
-          sh tests/install.sh dist/codex-acc-linux-x86_64
-          cd dist
-          test "$(./codex-acc-linux-x86_64 --version)" = "codex-acc ${GITHUB_REF_NAME#v}"
-          sha256sum codex-acc-linux-* > checksums.txt
-      - name: Publish release
+          rustup target add "$TARGET"
+          cargo build --locked --release --target "$TARGET"
+          cp "target/$TARGET/release/codex-acc" "$ASSET"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$("./$ASSET" -v)" = "codex-acc ${GITHUB_REF_NAME#v}"
+          fi
+          sh tests/install.sh "$ASSET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: codex-acc-*
+          path: dist
+          merge-multiple: true
+      - name: Publish binaries and checksums
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*
+        run: |
+          cd dist
+          sha256sum codex-acc-{linux,macos}-{x86_64,aarch64} > checksums.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes codex-acc-* checksums.txt

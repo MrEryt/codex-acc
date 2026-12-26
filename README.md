@@ -2,26 +2,46 @@
 
 Switch between Codex accounts from a terminal menu. The menu uses the same saved accounts as `codex-account`.
 
-## Getting started
+## Install on Linux or macOS
 
-The Linux release is a single executable. Install the Codex CLI and configure file-based credentials with `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`. Keep `codex` on your PATH for login and daemon restarts.
-
-### Install on Linux
-
-On x86_64 or ARM64, run the following command with a POSIX shell, curl, awk, and GNU core utilities available.
+Run the same command on Linux (x86_64 or ARM64) and macOS (Intel or Apple Silicon).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/MrEryt/codex-acc/main/install.sh | sh
 ```
 
-The installer downloads the latest [GitHub release](https://github.com/MrEryt/codex-acc/releases/latest), checks the binary against the release's SHA-256 manifest, and installs it in `~/.local/bin`. No sudo or Rust toolchain is required. If your shell cannot find the command, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile.
+The installer selects the binary from the latest [GitHub release](https://github.com/MrEryt/codex-acc/releases/latest), verifies its SHA-256 checksum, and installs it in `~/.local/bin`. No sudo, Python, or Rust toolchain is required. If your shell cannot find the command, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile.
 
-For manual installation, download `checksums.txt` and the matching binary from the same release. In the download directory, run the following commands.
+Install the Codex CLI and keep `codex` on your PATH for login and daemon restarts. The switcher needs file-based credentials. Set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`. If your session is only in the macOS Keychain, sign in with `codex login` after changing the setting.
+
+### Manual installation
+
+Download `checksums.txt` and the matching file from the same release.
+
+| Platform | File |
+| --- | --- |
+| Linux x86_64 | `codex-acc-linux-x86_64` |
+| Linux ARM64 | `codex-acc-linux-aarch64` |
+| Mac with Intel | `codex-acc-macos-x86_64` |
+| Mac with Apple Silicon | `codex-acc-macos-aarch64` |
+
+In the download directory, set `asset` to the filename from the table. The example uses Apple Silicon.
 
 ```sh
-grep "  codex-acc-linux-$(uname -m)$" checksums.txt | sha256sum --check - &&
-  install -Dm755 "codex-acc-linux-$(uname -m)" "$HOME/.local/bin/codex-acc"
+asset=codex-acc-macos-aarch64
+verify() {
+  case "$(uname -s)" in
+    Darwin) shasum -a 256 -c - ;;
+    Linux) sha256sum -c - ;;
+    *) return 1 ;;
+  esac
+}
+awk -v file="$asset" '$2 == file { print }' checksums.txt | verify &&
+  mkdir -p "$HOME/.local/bin" &&
+  install -m 755 "$asset" "$HOME/.local/bin/codex-acc"
 ```
+
+The installer and updater use a POSIX shell, curl, awk, standard file utilities, and either `shasum` on macOS or `sha256sum` on Linux.
 
 ### Manage the installation
 
@@ -78,7 +98,8 @@ To build from source, use Rust 1.89 or later with Cargo. If you installed Rust t
 
 ```bash
 cargo build --release --locked
-install -Dm755 target/release/codex-acc ~/.local/bin/codex-acc
+mkdir -p ~/.local/bin
+install -m 755 target/release/codex-acc ~/.local/bin/codex-acc
 codex-acc
 ```
 
@@ -90,4 +111,6 @@ Run `sh tests/install.sh target/release/codex-acc` after building to exercise in
 
 ## Releases
 
-A pushed tag matching the package version (for example, `v0.1.0`) triggers the release workflow. It runs tests, builds static musl binaries for Linux x86_64 and ARM64, and publishes both files with `checksums.txt` on GitHub Releases.
+Pushes to `main` and manual runs of the Release workflow build and test all four binaries. Each runner tests the menu and the installer using a temporary profile. Linux releases use static musl builds.
+
+To publish a release, push a tag matching the package version (for example, `v0.1.1`). After all four builds pass, GitHub Actions publishes the binaries and a shared `checksums.txt` manifest.

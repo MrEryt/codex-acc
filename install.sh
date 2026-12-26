@@ -3,20 +3,29 @@
 install_codex_acc() (
     set -eu
     : "${HOME:?HOME must be set}"
-    case "$(uname -s):$(uname -m)" in
-        Linux:x86_64|Linux:amd64) arch=x86_64 ;;
-        Linux:aarch64|Linux:arm64) arch=aarch64 ;;
-        *) echo "Supported platforms: Linux x86_64 and ARM64." >&2; exit 1 ;;
+    case "$(uname -s)" in
+        Linux) platform=linux; checksum=sha256sum ;;
+        Darwin) platform=macos; checksum=shasum ;;
+        *) echo "Supported systems: Linux and macOS." >&2; exit 1 ;;
+    esac
+    case "$(uname -m)" in
+        x86_64|amd64) arch=x86_64 ;;
+        aarch64|arm64) arch=aarch64 ;;
+        *) echo "Supported architectures: x86_64 and ARM64." >&2; exit 1 ;;
     esac
 
-    for tool in curl sha256sum awk mktemp; do
+    for tool in curl "$checksum" awk mktemp; do
         command -v "$tool" >/dev/null || { echo "Missing command: $tool" >&2; exit 1; }
     done
 
     base=https://github.com/MrEryt/codex-acc/releases/latest/download
-    asset=codex-acc-linux-$arch
+    asset=codex-acc-$platform-$arch
     bin=$HOME/.local/bin
     mkdir -p "$bin"
+    if [ -d "$bin/codex-acc" ]; then
+        echo "Cannot replace a directory at $bin/codex-acc." >&2
+        exit 1
+    fi
     tmp=$(mktemp -d "$bin/.codex-acc.XXXXXXXX")
     trap 'rm -rf "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
@@ -30,11 +39,18 @@ install_codex_acc() (
         *[!0-9a-fA-F]*) echo "Invalid checksum." >&2; exit 1 ;;
     esac
     [ "${#hash}" = 64 ] || { echo "Missing or invalid checksum for $asset." >&2; exit 1; }
-    (cd "$tmp" && printf '%s  %s\n' "$hash" "$asset" | sha256sum -c -)
+    (
+        cd "$tmp"
+        printf '%s  %s\n' "$hash" "$asset" > selected.sha256
+        case "$checksum" in
+            shasum) shasum -a 256 -c selected.sha256 ;;
+            sha256sum) sha256sum -c selected.sha256 ;;
+        esac
+    )
 
     chmod 755 "$tmp/$asset"
     version=$("$tmp/$asset" --version)
-    mv -fT "$tmp/$asset" "$bin/codex-acc"
+    mv -f "$tmp/$asset" "$bin/codex-acc"
     echo "Installed $version in $bin"
     case ":${PATH}:" in
         *":$bin:"*) ;;

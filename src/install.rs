@@ -19,7 +19,7 @@ pub fn uninstall() -> Result<()> {
         .context("Missing home directory")?
         .join(".local/bin/codex-acc");
     ensure!(
-        path.canonicalize()? == env::current_exe()?,
+        path.canonicalize()? == env::current_exe()?.canonicalize()?,
         "Only the running installation in ~/.local/bin can be removed."
     );
     print!("Remove {} and keep all accounts? [y/N] ", path.display());

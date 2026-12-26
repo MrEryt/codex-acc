@@ -264,6 +264,9 @@ fn current_is_focusable_and_escape_cancels_name() {
         .spawn()
         .unwrap();
     wait_for(&mut tty, "› work (current)");
+    let second = f.command().stdin(Stdio::null()).output().unwrap();
+    assert!(!second.status.success());
+    assert!(String::from_utf8_lossy(&second.stderr).contains("Another account operation"));
     tty.write_all(b"\r").unwrap();
     wait_for(&mut tty, "› work (current)");
     tty.write_all(b"\x1b[B\r").unwrap();

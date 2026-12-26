@@ -1,12 +1,18 @@
 #!/bin/sh
 # Exercise the installer against local release assets, without a network or a real profile.
 set -eu
-binary=$(realpath "$1")
+binary=$1
 home=$(mktemp -d)
 trap 'rm -rf "$home"' EXIT
 export HOME="$home" PATH="$home:/usr/bin:/bin"
 bin=$HOME/.local/bin/codex-acc
-asset=codex-acc-linux-$(uname -m)
+case "$(uname -s):$(uname -m)" in
+    Linux:x86_64) asset=codex-acc-linux-x86_64 ;;
+    Linux:aarch64) asset=codex-acc-linux-aarch64 ;;
+    Darwin:x86_64) asset=codex-acc-macos-x86_64 ;;
+    Darwin:arm64) asset=codex-acc-macos-aarch64 ;;
+    *) exit 1 ;;
+esac
 mkdir "$HOME/.codex"
 echo keep > "$HOME/.codex/auth.json"
 cat > "$HOME/curl" <<'MOCK'
@@ -20,7 +26,13 @@ esac
 MOCK
 chmod +x "$HOME/curl"
 cp "$binary" "$HOME/$asset"
-(cd "$HOME" && sha256sum "$asset" > checksums.txt)
+(
+    cd "$HOME"
+    case "$(uname -s)" in
+        Darwin) shasum -a 256 "$asset" > checksums.txt ;;
+        Linux) sha256sum "$asset" > checksums.txt ;;
+    esac
+)
 sh install.sh
 cmp "$bin" "$binary"
 "$bin" -v
