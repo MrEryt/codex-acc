@@ -1,0 +1,6 @@
+accounts/
+backups/
+.current-account
+auth.json
+*.auth.json
+__pycache__/
