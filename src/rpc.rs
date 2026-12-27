@@ -1,4 +1,3 @@
-use crate::store::Auth;
 use anyhow::{Context, Result, bail, ensure};
 use nix::poll::{PollFd, PollFlags, poll};
 use serde_json::{Value, json};
@@ -96,56 +95,6 @@ pub fn request(
             writeln!(input, "{}", json!({"method":"initialized","params":{}}))?;
             writeln!(input, "{}", json!({"id":2,"method":method,"params":params}))?;
             expected = 2;
-        }
-    }
-}
-
-pub fn verify(auth: &Auth) -> Result<bool> {
-    let start = Instant::now();
-    loop {
-        let mut cmd = codex();
-        cmd.args(["app-server", "proxy"]);
-        match request(
-            &mut cmd,
-            "account/read",
-            json!({"refreshToken":false}),
-            Duration::from_secs(2),
-            &AtomicBool::new(false),
-        ) {
-            Ok(data) => {
-                let account = &data["account"];
-                if auth.api {
-                    ensure!(
-                        account["type"] == "apiKey",
-                        "Daemon authentication mode differs."
-                    );
-                    return Ok(false);
-                }
-                ensure!(
-                    account["type"] == "chatgpt",
-                    "Daemon did not report a ChatGPT session."
-                );
-                let mail = account["email"].as_str().zip(auth.email.as_deref());
-                if let Some((a, b)) = mail {
-                    ensure!(
-                        a.eq_ignore_ascii_case(b),
-                        "Daemon email differs from the selected profile."
-                    )
-                }
-                let user = data["userId"].as_str().zip(auth.owner.as_deref());
-                let workspace = account["accountId"]
-                    .as_str()
-                    .or(data["accountId"].as_str())
-                    .zip(auth.workspace.as_deref());
-                for (a, b) in [user, workspace].into_iter().flatten() {
-                    ensure!(a == b, "Daemon identity differs from the selected profile.")
-                }
-                return Ok(workspace.is_some() && (user.is_some() || mail.is_some()));
-            }
-            Err(_) if start.elapsed() < Duration::from_secs(2) => {
-                std::thread::sleep(Duration::from_millis(250))
-            }
-            Err(_) => bail!("Could not verify the daemon account through codex app-server proxy."),
         }
     }
 }

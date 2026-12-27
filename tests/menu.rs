@@ -41,6 +41,10 @@ if [ "$1" = login ]; then
     printf %s "$LOGIN" > "$CODEX_HOME/auth.json"
     exit "${FAIL_LOGIN:-0}"
 fi
+if [ "$1" = app-server ] && [ "$2" = proxy ]; then
+    echo proxy >> "$HOME/log"
+    exit 1
+fi
 if [ "$1" = app-server ] && [ "$2" != daemon ]; then
     read -r line
     echo '{"id":1,"result":{}}'
@@ -56,18 +60,14 @@ if [ "$1" = app-server ] && [ "$2" != daemon ]; then
         else
             echo '{"id":2,"result":{"rateLimitsByLimitId":{"codex":{"secondary":{"usedPercent":18,"windowDurationMins":300,"resetsAt":4102444800},"primary":{"usedPercent":88,"windowDurationMins":10080}}}}}'
         fi ;;
-      *account/read*)
-        test "$2" = proxy
-        if [ -f "$HOME/partial" ]; then
-            echo '{"id":2,"result":{"account":{"type":"chatgpt"},"userId":"second"}}'
-        else
-            echo '{"id":2,"result":{"account":{"type":"chatgpt","accountId":"shared"},"userId":"second"}}'
-        fi ;;
     esac
     exit 0
 fi
 test "$*" = "app-server daemon restart"
 echo restart >> "$HOME/log"
+if [ -n "${RESTART_AUTH:-}" ]; then
+    printf %s "$RESTART_AUTH" > "$CODEX_HOME/auth.json"
+fi
 exit "${FAIL_RESTART:-0}"
 "#,
         )
@@ -357,7 +357,7 @@ fn rename_current_and_delete_only_inactive() {
 }
 
 #[test]
-fn relogin_validates_identity_and_uses_proxy() {
+fn relogin_validates_identity_and_switch_skips_proxy() {
     let f = Fixture::new();
     f.first();
     f.invoke(
@@ -375,7 +375,14 @@ fn relogin_validates_identity_and_uses_proxy() {
         fs::read_to_string(f.saved("other")).unwrap(),
         auth("second", "initial")
     );
-    assert!(f.menu("1\n").contains("✓ Active account verified"));
+    let output = f.menu("1\n");
+    assert!(output.contains("✓ Codex daemon restarted"));
+    assert!(output.contains("try restarting the application"));
+    assert!(!output.contains("Warning:"));
+    assert_eq!(
+        fs::read_to_string(&f.log).unwrap(),
+        "login\nlogin\nrestart\n"
+    );
 }
 
 #[test]
@@ -578,18 +585,17 @@ fn refresh_is_manual_and_cancellable() {
 }
 
 #[test]
-fn daemon_mismatch_and_partial_identity_are_not_reported_as_verified() {
+fn switching_detects_local_session_change_during_restart() {
     let f = Fixture::new();
     f.first();
-    fs::write(f.root.path().join("partial"), "").unwrap();
-    let partial = f.menu("1\npersonal\n");
-    assert!(partial.contains("Could not verify the exact account"));
-    assert!(!partial.contains("✓ Active account verified"));
-    fs::remove_file(f.root.path().join("partial")).unwrap();
-    let mismatch = f.menu("1\n");
-    assert!(mismatch.contains("Daemon identity differs"));
-    assert!(!mismatch.contains("✓ Active account verified"));
-    assert!(mismatch.contains("try restarting the application"));
+    fs::write(f.saved("personal"), auth("second", "other")).unwrap();
+    let output = f.invoke(
+        &[],
+        "1\n",
+        Some(("RESTART_AUTH", &auth("third", "unexpected"))),
+    );
+    assert!(output.contains("The local session changed during restart."));
+    assert_eq!(fs::read_to_string(&f.log).unwrap(), "restart\n");
 }
 
 #[test]

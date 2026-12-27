@@ -43,18 +43,10 @@ fn restart(store: &Store, name: &str, expected: &Auth) -> Result<()> {
         "Restart failed. Selected profile: {name}. Run 'codex app-server daemon restart' to retry."
     );
     println!("✓ Codex daemon restarted");
-    let result = rpc::verify(expected);
     ensure!(
         store.live()?.is_some_and(|a| a.matches(expected)),
         "The local session changed during restart."
     );
-    match result {
-        Ok(true) => println!("✓ Active account verified"),
-        Ok(false) => {
-            println!("Daemon responded. Could not verify the exact account and workspace.")
-        }
-        Err(e) => eprintln!("Warning: {e}"),
-    }
     println!(
         "\nIf the account hasn't changed in your IDE or Codex app, try restarting the application."
     );

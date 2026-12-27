@@ -93,7 +93,7 @@ Letter shortcuts are case-insensitive. Profile names preserve case. Press Esc or
 
 **Add account** runs `codex login` in a temporary `CODEX_HOME` without your usual `config.toml`. A successful login activates the new profile. Canceling leaves the active session in place. Signing in again for an existing profile requires the same user and workspace.
 
-**Selecting a profile** saves the current credentials, protects newer saved copies, switches profiles, and runs `codex app-server daemon restart`. This may interrupt ongoing work. If the restart fails, the selected profile remains active. The switcher queries `account/read` through the daemon proxy. Some Codex versions omit workspace identifiers, so the switcher may report incomplete verification. If your IDE or Codex app still shows the previous account, restart the application.
+**Selecting a profile** saves the current credentials, protects newer saved copies, switches profiles, and runs `codex app-server daemon restart`. This may interrupt ongoing work. If the restart fails, the selected profile remains active. After a successful restart, the switcher checks that the local credentials still match the selected account. If your IDE or Codex app still shows the previous account, restart the application.
 
 ## Usage limits
 
