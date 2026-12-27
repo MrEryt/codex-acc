@@ -101,7 +101,7 @@ The menu reads local data on startup. Only **R**, **Ctrl+R**, and the **usage** 
 
 Each bar shows the remaining percentage. Green means at least 50%, yellow means 20–49%, and red means below 20%. The second line shows the time until each reset. A dash means no data for that window. API keys have no ChatGPT subscription limits here.
 
-The status line describes the selected profile. After 15 minutes a warning appears. When a reset passes, refresh manually to get the new allowance. A failed refresh preserves the last successful data. If you see **Login required**, press L to sign in again.
+The status line describes the selected profile. After 15 minutes a warning suggests pressing Ctrl+R to refresh just that profile. When a reset passes, refresh manually to get the new allowance. A failed refresh preserves the last successful data. If you see **Login required**, press L to sign in again.
 
 ## Command line
 

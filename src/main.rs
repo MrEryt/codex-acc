@@ -398,7 +398,10 @@ fn run() -> Result<()> {
                     failed = true;
                     continue;
                 }
-                println!("Usage limits · {}", u.status());
+                println!(
+                    "Usage limits · {}",
+                    u.status(&format!("Run codex-acc usage {n}"))
+                );
                 for (i, label) in ["5h", "Weekly"].iter().enumerate() {
                     println!("{label}: {}", u.window_text(i));
                 }

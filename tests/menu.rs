@@ -322,7 +322,10 @@ fn explicit_refresh_only_preserves_last_good_values() {
     f.first();
     fs::write(f.saved("second"), auth("second", "other")).unwrap();
     let before = fs::read(&f.live).unwrap();
-    assert!(f.invoke(&["show", "work"], "", None).contains("Press R"));
+    assert!(
+        f.invoke(&["show", "work"], "", None)
+            .contains("Run codex-acc usage work to load")
+    );
     assert!(!f.log.exists());
     let out = f.invoke(&["usage", "--all"], "", None);
     assert_eq!(out.matches("82% left").count(), 2);
@@ -553,7 +556,7 @@ fn refresh_is_manual_and_cancellable() {
         .stderr(slave.try_clone().unwrap())
         .spawn()
         .unwrap();
-    wait_for(&mut tty, "Press R to load");
+    wait_for(&mut tty, "Press Ctrl+R to load");
     assert!(!f.log.exists());
     tty.write_all(b"R").unwrap();
     wait_for(&mut tty, "Updated just now");
@@ -623,7 +626,7 @@ fn ctrl_r_refreshes_only_the_highlighted_profile() {
     tty.write_all(b"jj").unwrap();
     wait_for(&mut tty, "› Add account");
     tty.write_all(b"\x12k").unwrap();
-    wait_for(&mut tty, "Press R to load");
+    wait_for(&mut tty, "Press Ctrl+R to load");
     for key in [b"r", b"R"] {
         tty.write_all(key).unwrap();
         wait_for(&mut tty, "Updated just now");

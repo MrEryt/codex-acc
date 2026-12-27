@@ -281,7 +281,16 @@ pub fn choose<'a>(
                 n.to_owned(),
                 a.address(hidden).unwrap_or_default(),
                 format!("Plan: {}", plan(a)),
-                format!("Usage limits · {}", u.status()),
+                format!(
+                    "Usage limits · {}",
+                    if a.api {
+                        "N/A for API keys".to_owned()
+                    } else if batch.pending(n) {
+                        "Loading…".to_owned()
+                    } else {
+                        u.status("Press Ctrl+R")
+                    }
+                ),
             ];
             for (i, label) in ["5h", "Weekly"].iter().enumerate() {
                 let text = u.window_text(i);
@@ -392,7 +401,7 @@ pub fn choose<'a>(
                         if profiles[n].api {
                             "N/A for API keys".to_string()
                         } else {
-                            results[n].status()
+                            results[n].status("Press Ctrl+R")
                         }
                     )
                 })
@@ -425,7 +434,8 @@ pub fn choose<'a>(
             Key::Char(c) => Key::Char(c.to_ascii_lowercase()),
             k => k,
         };
-        if details {
+        let refresh_selected = key == Key::Char('r') && modifiers.contains(KeyModifiers::CONTROL);
+        if details && !refresh_selected {
             if matches!(key, Key::Esc | Key::Char('i' | 'q') | Key::Enter) {
                 details = false
             }
@@ -451,7 +461,7 @@ pub fn choose<'a>(
                 continue;
             }
             Key::Char('r') if progress.is_none() && !accounts.is_empty() => {
-                let only = if modifiers.contains(KeyModifiers::CONTROL) {
+                let only = if refresh_selected {
                     let Some(name) = selected else { continue };
                     Some(name)
                 } else {

@@ -110,20 +110,19 @@ impl Usage {
         );
         Ok(result)
     }
-    pub fn status(&self) -> String {
+    pub fn status(&self, action: &str) -> String {
         if self.login {
             return "Login required".into();
         }
         if self.failed {
             return if self.updated.is_some() {
-                "Refresh failed · Showing cached data"
+                format!("Refresh failed · Showing cached data · {action} to retry")
             } else {
-                "Refresh failed · Press R to retry"
-            }
-            .into();
+                format!("Refresh failed · {action} to retry")
+            };
         }
         let Some(updated) = self.updated else {
-            return "Press R to load".into();
+            return format!("{action} to load");
         };
         if self
             .windows
@@ -131,7 +130,7 @@ impl Usage {
             .flatten()
             .any(|w| w.reset.is_some_and(|t| t <= now()))
         {
-            return "Reset passed · Refresh required".into();
+            return format!("Reset passed · {action} to refresh");
         }
         let age = now().saturating_sub(updated);
         if age < 60 {
@@ -139,7 +138,7 @@ impl Usage {
         } else if age < 900 {
             format!("Updated {} ago", interval(age))
         } else {
-            format!("⚠ Updated {} ago · Press R to refresh", interval(age))
+            format!("⚠ Updated {} ago · {action} to refresh", interval(age))
         }
     }
 }
@@ -296,10 +295,16 @@ mod tests {
         assert_eq!(u.windows[0].as_ref().unwrap().left, 10);
         assert!(u.windows[1].is_none());
         assert_eq!(u.window_text(0), "Reset passed");
-        assert!(u.status().contains("Reset passed"));
+        assert_eq!(
+            u.status("Press Ctrl+R"),
+            "Reset passed · Press Ctrl+R to refresh"
+        );
         u.windows[0] = None;
         u.updated = Some(now() - 901);
-        assert!(u.status().contains("Press R"));
+        assert!(
+            u.status("Press Ctrl+R")
+                .ends_with("Press Ctrl+R to refresh")
+        );
         assert!(
             Usage::parse(
                 &json!({"rateLimits":{"primary":{"usedPercent":1,"windowDurationMins":15}}})
