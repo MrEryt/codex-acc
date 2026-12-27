@@ -272,16 +272,16 @@ pub fn choose<'a>(
         } else if accounts.is_empty() {
             "↑↓ Move   Enter Select   Esc Quit"
         } else if hidden {
-            "↑↓ Move  Enter  R Refresh all  Ctrl+R Selected  H Show email  E Rename  D Delete  L Login  I Info  Esc"
+            "↑↓ Move  Enter  R Refresh all  Ctrl+R Selected  H Show email  E Rename  Del Remove  L Login  I Info  Esc"
         } else {
-            "↑↓ Move  Enter  R Refresh all  Ctrl+R Selected  H Hide email  E Rename  D Delete  L Login  I Info  Esc"
+            "↑↓ Move  Enter  R Refresh all  Ctrl+R Selected  H Hide email  E Rename  Del Remove  L Login  I Info  Esc"
         };
         let (width, height) = term.draw(title, footer)?;
         if width < footer.len() && !details && !accounts.is_empty() {
             let compact = if hidden {
-                "↑↓ Enter  R All  Ctrl+R Selected  H Show  E Edit  D Del  L Login  I Info  Esc"
+                "↑↓ Enter  R All  Ctrl+R Selected  H Show  E Edit  Del  L Login  I Info  Esc"
             } else {
-                "↑↓ Enter  R All  Ctrl+R Selected  H Hide  E Edit  D Del  L Login  I Info  Esc"
+                "↑↓ Enter  R All  Ctrl+R Selected  H Hide  E Edit  Del  L Login  I Info  Esc"
             };
             queue!(
                 stdout(),
@@ -502,12 +502,12 @@ pub fn choose<'a>(
                 if let Some(n) = selected {
                     match key {
                         Key::Char('e') => return Ok(Action::Rename(n)),
-                        Key::Char('d') if Some(n) == current => {
+                        Key::Delete if Some(n) == current => {
                             notice = Some(
                                 "Switch accounts before removing the active profile.".to_owned(),
                             );
                         }
-                        Key::Char('d') => return Ok(Action::Remove(n)),
+                        Key::Delete => return Ok(Action::Remove(n)),
                         Key::Char('l') => return Ok(Action::Login(n)),
                         Key::Char('i') => details = true,
                         _ => {}

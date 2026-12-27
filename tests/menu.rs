@@ -810,3 +810,41 @@ fn corrupted_profile_does_not_block_healthy_profiles() {
         auth("other", "recover")
     );
 }
+
+#[test]
+fn delete_key_requires_confirmation_and_protects_active_profile() {
+    let f = Fixture::new();
+    f.first();
+    fs::write(f.saved("home"), auth("other", "token")).unwrap();
+    let pty = openpty(None, None).unwrap();
+    let mut tty = File::from(pty.master);
+    let slave = File::from(pty.slave);
+    let mut child = f
+        .command()
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave)
+        .spawn()
+        .unwrap();
+
+    wait_for(&mut tty, "› home");
+    tty.write_all(b"dDj").unwrap();
+    wait_for(&mut tty, "› work (current)");
+    tty.write_all(b"\x1b[3~").unwrap();
+    wait_for(
+        &mut tty,
+        "Switch accounts before removing the active profile",
+    );
+    tty.write_all(b"k\x1b[3~").unwrap();
+    wait_for(&mut tty, "Delete local profile 'home'");
+    tty.write_all(b"n\r").unwrap();
+    wait_for(&mut tty, "› home");
+    assert!(f.saved("home").exists());
+    tty.write_all(b"\x1b[3~").unwrap();
+    wait_for(&mut tty, "Delete local profile 'home'");
+    tty.write_all(b"y\r").unwrap();
+    wait_for(&mut tty, "› work (current)");
+    tty.write_all(b"q").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(f.saved("work").exists() && !f.saved("home").exists());
+}

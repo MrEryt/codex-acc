@@ -71,7 +71,7 @@ Use the arrow keys or j and k to move. Enter selects an item. On the current acc
 | Ctrl+R | Refresh only the highlighted profile, even if it is inactive |
 | H | Toggle email masking. Full addresses are visible by default. Masking keeps only the first letter and hides the entire domain, as in `a***@***.***`. This preference persists across launches. |
 | E | Rename the selected profile, including the active one |
-| D | Remove an inactive profile and its local backup after confirmation |
+| Del | Remove an inactive profile and its local backup after confirmation |
 | L | Sign in again for the selected profile |
 | I | Inspect the selected profile and its cached limits |
 
