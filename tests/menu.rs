@@ -41,6 +41,31 @@ if [ "$1" = login ]; then
     printf %s "$LOGIN" > "$CODEX_HOME/auth.json"
     exit "${FAIL_LOGIN:-0}"
 fi
+if [ "$1" = app-server ] && [ "$2" != daemon ]; then
+    read -r line
+    echo '{"id":1,"result":{}}'
+    read -r line
+    read -r line
+    case "$line" in
+      *account/rateLimits/read*)
+        echo usage >> "$HOME/log"
+        if [ -f "$HOME/hang" ]; then
+            read -r line
+        elif [ -f "$HOME/refuse" ]; then
+            echo '{"id":2,"error":{"code":401,"message":"super-secret"}}'
+        else
+            echo '{"id":2,"result":{"rateLimitsByLimitId":{"codex":{"secondary":{"usedPercent":18,"windowDurationMins":300,"resetsAt":4102444800},"primary":{"usedPercent":88,"windowDurationMins":10080}}}}}'
+        fi ;;
+      *account/read*)
+        test "$2" = proxy
+        if [ -f "$HOME/partial" ]; then
+            echo '{"id":2,"result":{"account":{"type":"chatgpt"},"userId":"second"}}'
+        else
+            echo '{"id":2,"result":{"account":{"type":"chatgpt","accountId":"shared"},"userId":"second"}}'
+        fi ;;
+    esac
+    exit 0
+fi
 test "$*" = "app-server daemon restart"
 echo restart >> "$HOME/log"
 exit "${FAIL_RESTART:-0}"
@@ -289,4 +314,317 @@ fn version_flags_work_without_a_profile() {
         );
     }
     assert!(!f.home.join(".codex-account").exists());
+}
+
+#[test]
+fn explicit_refresh_only_preserves_last_good_values() {
+    let f = Fixture::new();
+    f.first();
+    fs::write(f.saved("second"), auth("second", "other")).unwrap();
+    let before = fs::read(&f.live).unwrap();
+    assert!(f.invoke(&["show", "work"], "", None).contains("Press R"));
+    assert!(!f.log.exists());
+    let out = f.invoke(&["usage", "--all"], "", None);
+    assert_eq!(out.matches("82% left").count(), 2);
+    assert_eq!(out.matches("12% left").count(), 2);
+    assert_eq!(fs::read(&f.live).unwrap(), before);
+    fs::write(f.root.path().join("refuse"), "").unwrap();
+    let err = f.invoke(&["usage", "work"], "", Some(("TEST", "1")));
+    assert!(err.contains("Login required") && !err.contains("super-secret"));
+    f.invoke(&["rename", "work", "personal"], "", None);
+    assert!(
+        f.invoke(&["show", "personal"], "", None)
+            .contains("82% left")
+    );
+    assert_eq!(fs::read_to_string(&f.log).unwrap().lines().count(), 3);
+}
+
+#[test]
+fn rename_current_and_delete_only_inactive() {
+    let f = Fixture::new();
+    f.first();
+    fs::copy(&f.live, f.saved("work-backup")).unwrap();
+    f.invoke(&["rename", "work", "office"], "", None);
+    assert!(f.saved("office-backup").exists() && !f.saved("work-backup").exists());
+    assert_eq!(f.invoke(&["current"], "", None), "office\n");
+    f.invoke(&["remove", "office"], "y\n", None);
+    assert!(f.saved("office").exists());
+    fs::write(f.saved("other"), auth("other", "token")).unwrap();
+    f.invoke(&["remove", "other"], "n\n", None);
+    assert!(f.saved("other").exists());
+    f.invoke(&["remove", "other"], "y\n", None);
+    assert!(!f.saved("other").exists() && !f.log.exists());
+}
+
+#[test]
+fn relogin_validates_identity_and_uses_proxy() {
+    let f = Fixture::new();
+    f.first();
+    f.invoke(
+        &["login", "work"],
+        "",
+        Some(("LOGIN", &auth("other", "wrong"))),
+    );
+    assert_eq!(
+        fs::read_to_string(&f.live).unwrap(),
+        auth("first", "initial")
+    );
+    fs::write(f.saved("other"), auth("second", "old")).unwrap();
+    f.invoke(&["login", "other", "--device-auth"], "", None);
+    assert_eq!(
+        fs::read_to_string(f.saved("other")).unwrap(),
+        auth("second", "initial")
+    );
+    assert!(f.menu("1\n").contains("✓ Active account verified"));
+}
+
+#[test]
+fn profile_data_does_not_leak_in_json() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let f = Fixture::new();
+    let payload=URL_SAFE_NO_PAD.encode(br#"{"email":"alex@example.com","https://api.openai.com/auth":{"chatgpt_plan_type":"plus"}}"#);
+    let jwt = format!("header.{payload}.signature");
+    let data = serde_json::json!({"tokens":{"access_token":"TOP_SECRET","id_token":jwt}});
+    fs::write(&f.live, data.to_string()).unwrap();
+    f.menu("\n");
+    let out = f.invoke(&["list", "--json"], "", None);
+    assert!(out.contains("alex@example.com") && out.contains("plus"));
+    assert!(!out.contains("TOP_SECRET") && !out.contains(&payload));
+    fs::write(f.home.join(".codex-account/.hide-email"), "1").unwrap();
+    for args in [["list", "--json"], ["show", "default"]] {
+        let out = f.invoke(&args, "", None);
+        assert!(out.contains("a***@***.***"));
+        assert!(!out.contains("alex") && !out.contains("example.com"));
+    }
+    assert!(!f.log.exists());
+}
+
+#[test]
+fn protect_existing_credentials() {
+    let f = Fixture::new();
+    f.first();
+    f.invoke(&["save", "duplicate"], "", Some(("TEST", "1")));
+    fs::write(&f.live, auth("other", "wrong")).unwrap();
+    f.invoke(&["save", "work"], "", Some(("TEST", "1")));
+    assert_eq!(
+        fs::read_to_string(f.saved("work")).unwrap(),
+        auth("first", "initial")
+    );
+    fs::write(
+        f.home.join("config.toml"),
+        "cli_auth_credentials_store = 'keyring'",
+    )
+    .unwrap();
+    assert!(f.invoke(&[], "", Some(("TEST", "1"))).contains("requires"));
+}
+
+fn archive(f: &Fixture, entries: &[(&str, &str, &str)]) -> String {
+    let path = f.root.path().join("import.json");
+    let mut profiles = vec![];
+    for (n, user, token) in entries {
+        let a: serde_json::Value = serde_json::from_str(&auth(user, token)).unwrap();
+        profiles.push(serde_json::json!({"name":n,"auth":a}));
+    }
+    fs::write(
+        &path,
+        serde_json::json!({"version":1,"profiles":profiles}).to_string(),
+    )
+    .unwrap();
+    path.display().to_string()
+}
+
+#[test]
+fn import_avoids_name_collisions_and_preserves_sessions() {
+    let f = Fixture::new();
+    f.first();
+    let file = archive(
+        &f,
+        &[
+            ("work", "other", "new"),
+            ("work-2", "third", "another"),
+            ("alias", "first", "initial"),
+            ("home", "first", "separate"),
+        ],
+    );
+    let out = f.invoke(&["import", &file], "3\ny\n", None);
+    assert!(out.contains("3 new · 0 updated · 1 skipped"));
+    assert!(f.saved("work-3").exists() && f.saved("work-2").exists() && f.saved("home").exists());
+    assert!(!f.saved("alias").exists());
+    assert_eq!(f.invoke(&["current"], "", None), "work\n");
+    f.invoke(&["switch", "home"], "", None);
+    assert_eq!(f.invoke(&["current"], "", None), "home\n");
+    assert!(!f.log.exists());
+}
+
+#[test]
+fn imported_replacement_survives_switch() {
+    let f = Fixture::new();
+    f.first();
+    let file = archive(
+        &f,
+        &[("home", "first", "new"), ("office", "second", "other")],
+    );
+    f.invoke(&["import", &file], "2\ny\n", None);
+    assert_eq!(
+        fs::read_to_string(&f.live).unwrap(),
+        auth("first", "initial")
+    );
+    assert!(!f.log.exists());
+    f.menu("1\n");
+    assert_eq!(
+        fs::read_to_string(f.saved("work")).unwrap(),
+        auth("first", "new")
+    );
+    f.menu("1\n");
+    assert_eq!(fs::read_to_string(&f.live).unwrap(), auth("first", "new"));
+}
+
+#[test]
+fn import_cancel_and_invalid_archive_leave_no_profiles() {
+    let f = Fixture::new();
+    fs::write(&f.live, auth("first", "initial")).unwrap();
+    let file = archive(&f, &[("personal", "second", "other")]);
+    f.invoke(&["import", &file], "n\n", None);
+    assert!(!f.saved("default").exists() && !f.saved("personal").exists());
+    let bad = archive(
+        &f,
+        &[("personal", "second", "other"), ("../bad", "bad", "bad")],
+    );
+    f.invoke(&["import", &bad], "y\n", Some(("TEST", "1")));
+    assert!(!f.saved("default").exists() && !f.saved("personal").exists());
+}
+
+#[test]
+fn exported_file_is_private_and_requires_confirmation() {
+    let f = Fixture::new();
+    f.first();
+    let file = f.root.path().join("accounts.json");
+    let path = file.to_str().unwrap();
+    let args = ["export", "--all", "-o", path];
+    f.invoke(&args, "\n", None);
+    assert!(!file.exists());
+    let output = f.invoke(&args, "y\n", None);
+    assert!(!output.contains("initial") && output.contains("unencrypted"));
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    let other = Fixture::new();
+    other.invoke(&["import", path], "y\n", None);
+    assert!(other.saved("work").exists() && !other.live.exists());
+    fs::write(&file, "keep").unwrap();
+    f.invoke(&args, "y\nn\n", None);
+    assert_eq!(fs::read_to_string(file).unwrap(), "keep");
+}
+
+#[test]
+fn last_refresh_has_priority_over_an_older_live_copy() {
+    let f = Fixture::new();
+    f.first();
+    let mut data: serde_json::Value = serde_json::from_str(&auth("first", "old")).unwrap();
+    data["last_refresh"] = "2025-01-01T10:00:00+06:00".into();
+    fs::write(&f.live, data.to_string()).unwrap();
+    data["last_refresh"] = "2025-01-01T05:00:00Z".into();
+    data["tokens"]["access_token"] = "new".into();
+    fs::write(f.saved("work"), data.to_string()).unwrap();
+    fs::write(f.saved("other"), auth("second", "second")).unwrap();
+    f.menu("1\n");
+    assert_eq!(
+        fs::read_to_string(f.saved("work")).unwrap(),
+        data.to_string()
+    );
+}
+
+#[test]
+fn refresh_is_manual_and_cancellable() {
+    let f = Fixture::new();
+    f.first();
+    let pty = openpty(None, None).unwrap();
+    let mut tty = File::from(pty.master);
+    let slave = File::from(pty.slave);
+    let mut child = f
+        .command()
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave.try_clone().unwrap())
+        .spawn()
+        .unwrap();
+    wait_for(&mut tty, "Press R to load");
+    assert!(!f.log.exists());
+    tty.write_all(b"R").unwrap();
+    wait_for(&mut tty, "Updated just now");
+    tty.write_all(b"H").unwrap();
+    wait_for(&mut tty, "H Show");
+    assert!(f.home.join(".codex-account/.hide-email").exists());
+    fs::write(f.root.path().join("hang"), "").unwrap();
+    tty.write_all(b"rr").unwrap();
+    wait_for(&mut tty, "Loading");
+    for _ in 0..100 {
+        if fs::read_to_string(&f.log).unwrap().lines().count() > 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    tty.write_all(b"q").unwrap();
+    for _ in 0..50 {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success());
+            assert_eq!(fs::read_to_string(&f.log).unwrap(), "usage\nusage\n");
+            assert!(f.invoke(&["show", "work"], "", None).contains("82% left"));
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    panic!("Refresh did not stop");
+}
+
+#[test]
+fn daemon_mismatch_and_partial_identity_are_not_reported_as_verified() {
+    let f = Fixture::new();
+    f.first();
+    fs::write(f.root.path().join("partial"), "").unwrap();
+    let partial = f.menu("1\npersonal\n");
+    assert!(partial.contains("Could not verify the exact account"));
+    assert!(!partial.contains("✓ Active account verified"));
+    fs::remove_file(f.root.path().join("partial")).unwrap();
+    let mismatch = f.menu("1\n");
+    assert!(mismatch.contains("Daemon identity differs"));
+    assert!(!mismatch.contains("✓ Active account verified"));
+    assert!(mismatch.contains("try restarting the application"));
+}
+
+#[test]
+fn ctrl_r_refreshes_only_the_highlighted_profile() {
+    let f = Fixture::new();
+    f.first();
+    fs::write(f.saved("personal"), auth("second", "other")).unwrap();
+    let pty = openpty(None, None).unwrap();
+    let mut tty = File::from(pty.master);
+    let slave = File::from(pty.slave);
+    let mut child = f
+        .command()
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave)
+        .spawn()
+        .unwrap();
+    wait_for(&mut tty, "› personal");
+    tty.write_all(b"\x12").unwrap();
+    wait_for(&mut tty, "Updated just now");
+    let cache = f.home.join(".codex-account/usage");
+    assert!(cache.join("personal.json").exists());
+    assert!(!cache.join("work.json").exists());
+    assert_eq!(fs::read_to_string(&f.log).unwrap(), "usage\n");
+    tty.write_all(b"jj").unwrap();
+    wait_for(&mut tty, "› Add account");
+    tty.write_all(b"\x12k").unwrap();
+    wait_for(&mut tty, "Press R to load");
+    for key in [b"r", b"R"] {
+        tty.write_all(key).unwrap();
+        wait_for(&mut tty, "Updated just now");
+        assert!(cache.join("work.json").exists());
+    }
+    tty.write_all(b"q").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(fs::read_to_string(&f.log).unwrap().lines().count(), 5);
+    assert_eq!(f.invoke(&["current"], "", None), "work\n");
 }

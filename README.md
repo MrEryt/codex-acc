@@ -62,35 +62,85 @@ Updating repeats the verified installation into `~/.local/bin`. Uninstall asks f
 ## Using the menu
 
 ```text
-Codex accounts
+Codex accounts                    5h               Weekly           Plan
 
-› personal (current)
-  work
+› personal (current)              ████████░░ 82%   ██████░░░░ 64%   Plus
+  alex@example.com                ↻ 2h 14m         ↻ 3d 8h
+  work                            █░░░░░░░░░ 12%   ████░░░░░░ 38%   Team
+  alex@company.example            ↻ 10m            ↻ 5d 2h
 
   Add account
 
   Quit
 
-↑↓ Move   Enter Select   Esc Quit
+Usage limits · Updated just now
+↑↓ Enter  R All  Ctrl+R Selected  H Hide  E Edit  D Del  L Login  I Info  Esc
 ```
 
-The active profile appears in the list with a `(current)` label. You can move the cursor to it. Pressing Enter there leaves the menu open and your session unchanged. Use the arrow keys or j and k to move. Press Enter to select or Esc or q to quit. In a basic terminal, enter a number to select an option or press Enter to quit.
+Use the arrow keys or j and k to move. Enter selects an item. On the current account, Enter leaves the menu open. Press Esc or q to quit. In a basic terminal, enter a number or press Enter to quit.
 
-At the account name prompt, press Esc to return to the menu without saving. Submitting an empty name also cancels.
+| Key | Action |
+| --- | --- |
+| R | Refresh limits for all saved ChatGPT profiles |
+| Ctrl+R | Refresh only the highlighted profile, even if it is inactive |
+| H | Toggle email masking. Full addresses are visible by default. Masking keeps only the first letter and hides the entire domain, as in `a***@***.***`. This preference persists across launches. |
+| E | Rename the selected profile, including the active one |
+| D | Remove an inactive profile and its local backup after confirmation |
+| L | Sign in again for the selected profile |
+| I | Inspect the selected profile and its cached limits |
 
-**Add account** runs `codex login` in a temporary `CODEX_HOME` without your usual `config.toml`. Canceling the login leaves your active session in place. A successful login activates the new profile.
+Letter shortcuts are case-insensitive. Profile names preserve case. Press Esc or submit an empty name to cancel editing.
 
-**Selecting a profile** saves the latest credentials for the current account, switches to the selected profile, runs `codex app-server daemon restart`, and checks the active account. The restart can interrupt running sessions. If it fails, the selected profile remains active.
+**Add account** runs `codex login` in a temporary `CODEX_HOME` without your usual `config.toml`. A successful login activates the new profile. Canceling leaves the active session in place. Signing in again for an existing profile requires the same user and workspace.
 
-## Credentials
+**Selecting a profile** saves the current credentials, protects newer saved copies, switches profiles, and runs `codex app-server daemon restart`. This may interrupt ongoing work. If the restart fails, the selected profile remains active. The switcher queries `account/read` through the daemon proxy. Some Codex versions omit workspace identifiers, so the switcher may report incomplete verification. If your IDE or Codex app still shows the previous account, restart the application.
 
-The menu compares the active credentials with saved copies. After a token refresh, it can also match a profile using both `account_id` and `login_owner_id`. It does not check session validity with the server.
+## Usage limits
 
-Files in `~/.codex/.codex-account/accounts/` contain secrets. Keep them out of Git. The menu hides backups ending in `-backup.auth.json`. Avoid signing in or switching accounts in another terminal while the menu is open.
+The menu reads local data on startup. Only **R**, **Ctrl+R**, and the **usage** command request fresh limits. The switcher queries up to three profiles concurrently through Codex App Server, with a 25-second timeout per request. Inactive profiles use isolated temporary directories. The CLI may refresh tokens during a request.
+
+Each bar shows the remaining percentage. Green means at least 50%, yellow means 20–49%, and red means below 20%. The second line shows the time until each reset. A dash means no data for that window. API keys have no ChatGPT subscription limits here.
+
+The status line describes the selected profile. After 15 minutes a warning appears. When a reset passes, refresh manually to get the new allowance. A failed refresh preserves the last successful data. If you see **Login required**, press L to sign in again.
 
 ## Command line
 
-Run `codex-acc current` or `codex-acc list` to inspect profiles. Use `codex-acc save work` to save or overwrite a profile and `codex-acc switch personal` (or `codex-acc personal`) to activate one. Only the interactive menu automatically restarts the daemon.
+```sh
+codex-acc current
+codex-acc list
+codex-acc list --json
+codex-acc show work
+codex-acc usage work
+codex-acc usage --all
+codex-acc save work
+codex-acc switch personal
+codex-acc add office --device-auth
+codex-acc login work --device-auth
+codex-acc rename default personal
+codex-acc remove office
+```
+
+These are independent examples. `list --json` and `show` read local metadata and cached limits, honor email masking, and omit credentials. `save` refuses to overwrite a different account. `switch NAME` and its shorthand `NAME` do not restart the daemon. Use the explicit form for names that overlap with commands. `--device-auth` is optional for both login commands. Adding a profile or renewing the active login restarts the daemon.
+
+## Transfer profiles between computers
+
+**Export files contain plaintext login credentials.** Anyone with access may be able to use the accounts. Transfer them privately, keep them out of source control, and delete them after import. Only import files from a trusted source.
+
+```sh
+codex-acc export --all
+codex-acc export work -o work.codex-account.json
+codex-acc import accounts.json
+```
+
+Transfer is available only through the CLI. Export asks for confirmation, writes a private file (mode 0600), and asks again before overwriting. The default names are `accounts.json` and `NAME.codex-account.json`. The versioned JSON contains profile names and credentials. It excludes cache, preferences, backups, and chats.
+
+Import validates the entire archive (up to 16 MiB) and previews the changes. Canceling leaves all profiles unchanged. The importer skips identical credentials and adds a numeric suffix to conflicting names. For different logins belonging to the same user and workspace, keep the local copy, replace it, or save both under separate names. Token refreshes can also produce different credentials for one session.
+
+Import leaves the active login unchanged. If you replace its saved copy, use `codex-acc switch NAME` to activate that copy explicitly. An unsaved first login is included as `default` in the preview. If a write fails, the importer attempts to restore the previous files.
+
+## Local data
+
+Profiles and backups in `~/.codex/.codex-account/accounts/` contain secrets. The switcher stores usage data and the email preference separately under `~/.codex/.codex-account/`. It reads local token claims for display and matching only. Avoid simultaneous login or switching from other tools. This program's lock cannot prevent the Codex CLI from changing credentials independently.
 
 ## Build and test
 
@@ -113,4 +163,4 @@ Run `sh tests/install.sh target/release/codex-acc` after building to exercise in
 
 Pushes to `main` and manual runs of the Release workflow build and test all four binaries. Each runner tests the menu and the installer using a temporary profile. Linux releases use static musl builds.
 
-To publish a release, push a tag matching the package version (for example, `v0.1.1`). After all four builds pass, GitHub Actions publishes the binaries and a shared `checksums.txt` manifest.
+To publish a release, push a tag matching the package version (for example, `v0.2.0`). After all four builds pass, GitHub Actions publishes the binaries and a shared `checksums.txt` manifest.

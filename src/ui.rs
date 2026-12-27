@@ -1,5 +1,9 @@
-use crate::store::Store;
+use crate::{
+    store::{Auth, Profiles, Store},
+    usage::{Batch, Usage, Window, interval, now},
+};
 use anyhow::Result;
+use crossterm::style::{Color, ResetColor, SetForegroundColor};
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
     event::{self, Event, KeyCode as Key, KeyEventKind, KeyModifiers},
@@ -8,10 +12,14 @@ use crossterm::{
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::io::{self, IsTerminal, Write, stdout};
+use std::{collections::BTreeMap, time::Duration};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action<'a> {
     Switch(&'a str),
+    Rename(&'a str),
+    Remove(&'a str),
+    Login(&'a str),
     Add,
     Quit,
 }
@@ -49,22 +57,22 @@ impl Terminal {
         Ok((width, height))
     }
 
-    fn key(&self) -> Result<Key> {
+    fn key(&self) -> Result<(Key, KeyModifiers)> {
         stdout().flush()?;
         loop {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == Key::Char('j') {
-                        return Ok(Key::Enter);
+                        return Ok((Key::Enter, KeyModifiers::NONE));
                     }
                     if key.modifiers.contains(KeyModifiers::CONTROL)
                         && matches!(key.code, Key::Char('c' | 'd'))
                     {
-                        return Ok(Key::Esc);
+                        return Ok((Key::Esc, KeyModifiers::NONE));
                     }
-                    return Ok(key.code);
+                    return Ok((key.code, key.modifiers));
                 }
-                Event::Resize(..) => return Ok(Key::Null),
+                Event::Resize(..) => return Ok((Key::Null, KeyModifiers::NONE)),
                 _ => {}
             }
         }
@@ -87,7 +95,7 @@ fn clip(text: &str, width: usize) -> String {
     text.chars().take(width).collect()
 }
 
-fn prompt(label: &str) -> Result<String> {
+pub fn prompt(label: &str) -> Result<String> {
     print!("{label} › ");
     stdout().flush()?;
     let mut line = String::new();
@@ -95,9 +103,98 @@ fn prompt(label: &str) -> Result<String> {
     Ok(line.trim().to_owned())
 }
 
-pub fn choose<'a>(title: &str, accounts: &[(&'a str, bool)], add: &str) -> Result<Action<'a>> {
+pub fn confirm(question: &str) -> Result<bool> {
+    Ok(matches!(
+        prompt(&format!("{question} [y/N]"))?
+            .to_ascii_lowercase()
+            .as_str(),
+        "y" | "yes"
+    ))
+}
+
+fn color(left: u8) -> Color {
+    match left {
+        0..=19 => Color::Red,
+        20..=49 => Color::Yellow,
+        _ => Color::Green,
+    }
+}
+
+fn meter(
+    x: usize,
+    y: usize,
+    window: Option<&Window>,
+    loading: bool,
+    wide: bool,
+    second: bool,
+) -> Result<()> {
+    queue!(stdout(), MoveTo(x as u16, y as u16))?;
+    if loading || window.is_none() {
+        queue!(stdout(), Print(if loading { "Loading…" } else { "—" }))?;
+        return Ok(());
+    }
+    let w = window.unwrap();
+    let remaining = w.reset.map(|t| t.saturating_sub(now()));
+    if remaining == Some(0) {
+        queue!(
+            stdout(),
+            SetForegroundColor(Color::Yellow),
+            Print("Expired"),
+            ResetColor
+        )?;
+        return Ok(());
+    }
+    queue!(stdout(), SetForegroundColor(color(w.left)))?;
+    if wide {
+        let bars = (w.left as usize + 5) / 10;
+        queue!(
+            stdout(),
+            Print("█".repeat(bars)),
+            SetForegroundColor(Color::DarkGrey),
+            Print("░".repeat(10 - bars)),
+            SetForegroundColor(color(w.left))
+        )?;
+    }
+    queue!(stdout(), Print(format!("{:>3}%", w.left)), ResetColor)?;
+    if second && let Some(s) = remaining {
+        queue!(
+            stdout(),
+            MoveTo(x as u16, y as u16 + 1),
+            SetForegroundColor(Color::DarkGrey),
+            Print(format!("↻ {}", interval(s))),
+            ResetColor
+        )?;
+    }
+    Ok(())
+}
+
+pub fn choose<'a>(
+    store: &Store,
+    profiles: &'a Profiles,
+    current: Option<&str>,
+    live: Option<&Auth>,
+    focus: &mut usize,
+) -> Result<Action<'a>> {
+    let unsaved = live.is_some() && current.is_none();
+    let title = if unsaved {
+        "Codex · Unsaved session"
+    } else {
+        "Codex accounts"
+    };
+    let add = if unsaved {
+        "Save current session"
+    } else if profiles.is_empty() {
+        "Sign in to your first account"
+    } else {
+        "Add account"
+    };
+    let accounts: Vec<_> = profiles
+        .keys()
+        .filter(|_| !unsaved)
+        .map(|name| (name.as_str(), Some(name.as_str()) == current))
+        .collect();
     let mut rows = Vec::new();
-    for &(name, current) in accounts {
+    for &(name, current) in &accounts {
         if current {
             rows.push((format!("{name} (current)"), None));
         } else {
@@ -138,35 +235,260 @@ pub fn choose<'a>(title: &str, accounts: &[(&'a str, bool)], add: &str) -> Resul
         }
     };
 
-    let mut pos = 0;
+    let mut pos = (*focus).min(rows.len() - 1);
+    if rows[pos].0.is_empty() {
+        pos = 0
+    }
+    let mut hidden = store.hidden();
+    let mut results: BTreeMap<_, _> = profiles
+        .iter()
+        .map(|(name, auth)| (name.clone(), Usage::load(store, name, auth)))
+        .collect();
+    let mut batch = Batch::default();
+    let mut details = false;
+    let mut notice = None;
     loop {
-        let (width, height) = term.draw(title, "↑↓ Move   Enter Select   Esc Quit")?;
-        let count = height - 3;
-        let start = (pos + 1usize).saturating_sub(count);
-        for (i, (label, _)) in rows.iter().enumerate().skip(start).take(count) {
-            queue!(stdout(), MoveTo(0, (i - start + 2) as u16))?;
-            if i == pos {
-                queue!(stdout(), SetAttribute(Attribute::Reverse), Print("› "))?;
+        batch.poll(store, &mut results)?;
+        let progress = batch.progress();
+        let selected = accounts.get(pos).map(|&(n, _)| n);
+        let footer = if details {
+            "Esc Back"
+        } else if accounts.is_empty() {
+            "↑↓ Move   Enter Select   Esc Quit"
+        } else if hidden {
+            "↑↓ Move  Enter  R Refresh all  Ctrl+R Selected  H Show email  E Rename  D Delete  L Login  I Info  Esc"
+        } else {
+            "↑↓ Move  Enter  R Refresh all  Ctrl+R Selected  H Hide email  E Rename  D Delete  L Login  I Info  Esc"
+        };
+        let (width, height) = term.draw(title, footer)?;
+        if width < footer.len() && !details && !accounts.is_empty() {
+            let compact = if hidden {
+                "↑↓ Enter  R All  Ctrl+R Selected  H Show  E Edit  D Del  L Login  I Info  Esc"
             } else {
-                queue!(stdout(), Print("  "))?;
-            }
+                "↑↓ Enter  R All  Ctrl+R Selected  H Hide  E Edit  D Del  L Login  I Info  Esc"
+            };
             queue!(
                 stdout(),
-                Print(clip(label, width - 2)),
-                SetAttribute(Attribute::Reset)
+                MoveTo(0, height as u16 - 1),
+                Clear(ClearType::CurrentLine),
+                Print(clip(compact, width))
             )?;
         }
-        let step = match term.key()? {
+        if details && let Some(n) = selected {
+            let a = &profiles[n];
+            let u = &results[n];
+            let mut lines = vec![
+                n.to_owned(),
+                a.address(hidden).unwrap_or_default(),
+                format!("Plan: {}", plan(a)),
+                format!("Usage limits · {}", u.status()),
+            ];
+            for (i, label) in ["5h", "Weekly"].iter().enumerate() {
+                let text = u.window_text(i);
+                lines.push(format!("{label}: {text}"));
+            }
+            for (i, line) in lines.iter().take(height - 3).enumerate() {
+                queue!(stdout(), MoveTo(0, i as u16 + 2), Print(clip(line, width)))?;
+            }
+        } else {
+            let wide = width >= 71;
+            let col = if wide { 17 } else { 11 };
+            let first = if wide {
+                (width - 44).min(42)
+            } else {
+                width.saturating_sub(23).min(28)
+            };
+            let meters = first >= 14 && !accounts.is_empty();
+            if meters {
+                queue!(
+                    stdout(),
+                    MoveTo(first as u16, 0),
+                    Print("5h"),
+                    MoveTo((first + col) as u16, 0),
+                    Print("Weekly")
+                )?;
+                if wide {
+                    queue!(stdout(), MoveTo((first + 2 * col) as u16, 0), Print("Plan"))?;
+                }
+            }
+            let stride = if height >= 9 { 2 } else { 1 };
+            let y = |i: usize| i + i.min(accounts.len()) * (stride - 1);
+            let available = height - 4;
+            let start =
+                (y(pos) + if selected.is_some() { stride } else { 1 }).saturating_sub(available);
+            for (i, (label, _)) in rows.iter().enumerate() {
+                if y(i) < start || y(i) >= start + available || label.is_empty() {
+                    continue;
+                }
+                let row = y(i) - start + 2;
+                let second = stride == 2 && row + 1 < height - 2;
+                let room = if meters && i < accounts.len() {
+                    first - 3
+                } else {
+                    width - 2
+                };
+                queue!(stdout(), MoveTo(0, row as u16))?;
+                if i == pos {
+                    queue!(stdout(), SetAttribute(Attribute::Reverse), Print("› "))?;
+                } else {
+                    queue!(stdout(), Print("  "))?;
+                }
+                let mut text = clip(label, room);
+                if let Some(&(n, true)) = accounts.get(i)
+                    && label.len() > room
+                    && room > 10
+                {
+                    text = format!("{}… (current)", clip(n, room - 11));
+                }
+                queue!(stdout(), Print(text), SetAttribute(Attribute::Reset))?;
+                if let Some(&(n, _)) = accounts.get(i) {
+                    let a = &profiles[n];
+                    let u = &results[n];
+                    if second {
+                        let mail = a.address(hidden).unwrap_or_default();
+                        queue!(
+                            stdout(),
+                            MoveTo(2, row as u16 + 1),
+                            SetForegroundColor(Color::DarkGrey),
+                            Print(clip(&mail, room)),
+                            ResetColor
+                        )?;
+                    }
+                    if meters {
+                        if u.login && !batch.pending(n) {
+                            queue!(
+                                stdout(),
+                                MoveTo(first as u16, row as u16),
+                                SetForegroundColor(Color::Yellow),
+                                Print("Login required"),
+                                ResetColor
+                            )?;
+                        } else {
+                            for (j, window) in u.windows.iter().enumerate() {
+                                meter(
+                                    first + j * col,
+                                    row,
+                                    window.as_ref(),
+                                    batch.pending(n),
+                                    wide,
+                                    second,
+                                )?;
+                            }
+                        }
+                        if wide {
+                            queue!(
+                                stdout(),
+                                MoveTo((first + 2 * col) as u16, row as u16),
+                                Print(clip(plan(a), width - first - 2 * col))
+                            )?;
+                        }
+                    }
+                }
+            }
+            let status = notice.take().or(progress.clone()).or_else(|| {
+                selected.map(|n| {
+                    format!(
+                        "Usage limits · {}",
+                        if profiles[n].api {
+                            "N/A for API keys".to_string()
+                        } else {
+                            results[n].status()
+                        }
+                    )
+                })
+            });
+            if let Some(status) = status {
+                if status.contains('⚠')
+                    || status.contains("failed")
+                    || status.contains("Reset passed")
+                {
+                    queue!(stdout(), SetForegroundColor(Color::Yellow))?;
+                }
+                queue!(
+                    stdout(),
+                    MoveTo(0, height as u16 - 2),
+                    Print(clip(&status, width)),
+                    ResetColor
+                )?;
+            }
+        }
+        stdout().flush()?;
+        if !event::poll(Duration::from_millis(if progress.is_some() {
+            100
+        } else {
+            10000
+        }))? {
+            continue;
+        }
+        let (key, modifiers) = term.key()?;
+        let key = match key {
+            Key::Char(c) => Key::Char(c.to_ascii_lowercase()),
+            k => k,
+        };
+        if details {
+            if matches!(key, Key::Esc | Key::Char('i' | 'q') | Key::Enter) {
+                details = false
+            }
+            continue;
+        }
+        *focus = pos;
+        let step = match key {
             Key::Esc | Key::Char('q') => return Ok(Action::Quit),
             Key::Enter | Key::Char('\n') => {
                 if let Some(action) = rows[pos].1 {
+                    if let Action::Switch(n) = action
+                        && results[n].login
+                    {
+                        return Ok(Action::Login(n));
+                    }
                     return Ok(action);
                 }
                 continue;
             }
+            Key::Char('h') => {
+                store.toggle()?;
+                hidden = !hidden;
+                continue;
+            }
+            Key::Char('r') if progress.is_none() && !accounts.is_empty() => {
+                let only = if modifiers.contains(KeyModifiers::CONTROL) {
+                    let Some(name) = selected else { continue };
+                    Some(name)
+                } else {
+                    None
+                };
+                let fresh = store.profiles()?;
+                let session = store.live()?;
+                anyhow::ensure!(
+                    fresh.len() == profiles.len()
+                        && profiles
+                            .iter()
+                            .all(|(n, a)| fresh.get(n).is_some_and(|b| a.matches(b)))
+                        && session.as_ref().and_then(|a| a.find(&fresh)) == current,
+                    "Sessions changed. Reopen codex-acc."
+                );
+                batch = Batch::start(&fresh, current, session.as_ref(), only);
+                continue;
+            }
             Key::Up | Key::Char('k') => rows.len() - 1,
             Key::Down | Key::Char('j') => 1,
-            _ => continue,
+            _ => {
+                if let Some(n) = selected {
+                    match key {
+                        Key::Char('e') => return Ok(Action::Rename(n)),
+                        Key::Char('d') if Some(n) == current => {
+                            notice = Some(
+                                "Switch accounts before removing the active profile.".to_owned(),
+                            );
+                        }
+                        Key::Char('d') => return Ok(Action::Remove(n)),
+                        Key::Char('l') => return Ok(Action::Login(n)),
+                        Key::Char('i') => details = true,
+                        _ => {}
+                    }
+                }
+                continue;
+            }
         };
         loop {
             pos = (pos + step) % rows.len();
@@ -174,6 +496,14 @@ pub fn choose<'a>(title: &str, accounts: &[(&'a str, bool)], add: &str) -> Resul
                 break;
             }
         }
+    }
+}
+
+pub fn plan(auth: &Auth) -> &str {
+    if auth.api {
+        "API key"
+    } else {
+        auth.plan.as_deref().unwrap_or("—")
     }
 }
 
@@ -206,7 +536,7 @@ pub fn name(store: &Store) -> Result<Option<String>> {
             MoveTo((cursor - start + 2) as u16, 1),
             Show
         )?;
-        let key = term.key()?;
+        let (key, _) = term.key()?;
         error.clear();
         match key {
             Key::Esc => return Ok(None),
@@ -236,6 +566,24 @@ pub fn name(store: &Store) -> Result<Option<String>> {
                 cursor += 1;
             }
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn thresholds() {
+        for (n, c) in [
+            (0, Color::Red),
+            (19, Color::Red),
+            (20, Color::Yellow),
+            (49, Color::Yellow),
+            (50, Color::Green),
+            (100, Color::Green),
+        ] {
+            assert_eq!(color(n), c)
         }
     }
 }

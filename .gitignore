@@ -6,3 +6,6 @@ auth.json
 __pycache__/
 
 /target/
+
+accounts.json
+*.codex-account.json

@@ -1,5 +1,6 @@
+pub use crate::auth::Auth;
 use anyhow::{Context, Result, ensure};
-use serde_json::Value;
+use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     env,
@@ -12,73 +13,26 @@ use tempfile::NamedTempFile;
 
 pub type Profiles = BTreeMap<String, Auth>;
 
-#[derive(PartialEq)]
-enum Identity {
-    User(String, String),
-    Key(String),
-}
-
-#[derive(PartialEq)]
-pub struct Auth {
-    raw: Vec<u8>,
-    identity: Option<Identity>,
-}
-
-impl Auth {
-    pub fn read(path: &Path) -> Result<Self> {
-        let raw = fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
-        let data: Value = serde_json::from_slice(&raw)
-            .map_err(|_| anyhow::anyhow!("Invalid JSON in {}", path.display()))?;
-        let field = |key: &str| {
-            data.pointer(key)
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-        };
-        let identity = if field("/tokens/access_token").is_some() {
-            // Different users may share a workspace.
-            field("/tokens/account_id")
-                .zip(field("/tokens/login_owner_id"))
-                .map(|(account, owner)| Identity::User(account, owner))
-        } else {
-            Some(Identity::Key(field("/OPENAI_API_KEY").with_context(
-                || format!("No credentials in {}", path.display()),
-            )?))
-        };
-        Ok(Self { raw, identity })
-    }
-
-    pub fn matches(&self, other: &Self) -> bool {
-        self.raw == other.raw || self.identity.is_some() && self.identity == other.identity
-    }
-
-    pub fn find<'a>(&self, saved: &'a Profiles) -> Option<&'a str> {
-        if let Some((name, _)) = saved.iter().find(|(_, auth)| auth.raw == self.raw) {
-            return Some(name);
-        }
-        let mut matches = saved.iter().filter(|(_, auth)| self.matches(auth));
-        let (name, _) = matches.next()?;
-        matches.next().is_none().then_some(name)
-    }
-}
-
 pub fn validate(name: &str) -> Result<()> {
     ensure!(
         name.starts_with(|c: char| c.is_ascii_alphanumeric())
             && name
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-            && !name.ends_with("-backup"),
+            && !name.to_ascii_lowercase().ends_with("-backup")
+            && name.len() <= 220,
         "Use letters, digits, dots, _ or -. Start with a letter or digit. The suffix -backup is reserved."
     );
     Ok(())
 }
 
+#[derive(Clone)]
 pub struct Store {
+    pub home: PathBuf,
     pub root: PathBuf,
     accounts: PathBuf,
     backups: PathBuf,
-    live: PathBuf,
+    pub live: PathBuf,
     state: PathBuf,
 }
 
@@ -98,7 +52,7 @@ fn mkdir(dir: &Path) -> Result<()> {
 }
 
 // Write private files in the destination directory so replacement is atomic.
-fn write(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
+pub fn write(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
     let dir = path.parent().context("Missing parent directory")?;
     mkdir(dir)?;
     let mut tmp = NamedTempFile::new_in(dir)?;
@@ -120,6 +74,20 @@ impl Store {
                 .context("Missing home directory")?
                 .join(".codex"),
         );
+        let config = home.join("config.toml");
+        if config.try_exists()? {
+            #[derive(Deserialize)]
+            struct Config {
+                cli_auth_credentials_store: Option<String>,
+            }
+            let cfg: Config = toml::from_str(&fs::read_to_string(config)?)
+                .ok()
+                .context("Cannot parse Codex config.toml")?;
+            ensure!(
+                cfg.cli_auth_credentials_store.as_deref().unwrap_or("file") == "file",
+                "codex-acc requires cli_auth_credentials_store = \"file\" in config.toml. No profiles changed."
+            );
+        }
         let root = path("CODEX_ACCOUNT_DIR", home.join(".codex-account"));
         let accounts = path("CODEX_ACCOUNTS_HOME", root.join("accounts"));
         mkdir(&root)?;
@@ -130,6 +98,7 @@ impl Store {
             backups: path("CODEX_BACKUPS_HOME", accounts.clone()),
             accounts,
             root,
+            home,
         })
     }
 
@@ -169,14 +138,18 @@ impl Store {
         Ok(profiles)
     }
 
-    fn snapshot(&self, name: &str) -> PathBuf {
+    pub fn snapshot(&self, name: &str) -> PathBuf {
         self.accounts.join(format!("{name}.auth.json"))
     }
 
     pub fn available(&self, name: &str) -> Result<()> {
         validate(name)?;
         ensure!(
-            !self.snapshot(name).try_exists()?,
+            !self.snapshot(name).try_exists()?
+                && !self
+                    .profiles()?
+                    .keys()
+                    .any(|n| n.eq_ignore_ascii_case(name)),
             "That name is already taken."
         );
         Ok(())
@@ -187,14 +160,40 @@ impl Store {
         validate(&name).ok().map(|_| name)
     }
 
-    fn record(&self, name: &str) -> Result<()> {
-        write(&self.state, format!("{name}\n").as_bytes(), true)
-    }
-
     pub fn save(&self, name: &str, auth: &Auth, replace: bool) -> Result<()> {
         validate(name)?;
-        write(&self.snapshot(name), &auth.raw, replace)?;
-        self.record(name)
+        if replace {
+            let saved = self.profiles()?;
+            if let Some(old) = saved.get(name) {
+                ensure!(old.matches(auth), "That name belongs to another account.");
+                ensure!(
+                    auth.find(&saved) == Some(name),
+                    "Different or ambiguous login session. Saved profile unchanged."
+                );
+                ensure!(
+                    !self.pending(name, old),
+                    "An imported session is waiting. Switch to it first."
+                );
+                ensure!(
+                    old.refreshed <= auth.refreshed,
+                    "The saved session is newer. Refusing to overwrite it."
+                );
+            } else {
+                self.available(name)?;
+                ensure!(
+                    !saved.values().any(|a| a.matches(auth)),
+                    "This account already has a profile."
+                );
+            }
+        }
+        let mut changes = Changes::default();
+        changes.set(self.snapshot(name), Some(auth.raw.clone()))?;
+        changes.set(self.state.clone(), Some(format!("{name}\n").into_bytes()))?;
+        if !replace {
+            self.available(name)?;
+        }
+        self.check(Some(auth))?;
+        changes.commit()
     }
 
     pub fn switch(
@@ -205,8 +204,10 @@ impl Store {
         new: bool,
     ) -> Result<()> {
         validate(name)?;
+        let mut changes = Changes::default();
         if new {
-            write(&self.snapshot(name), &target.raw, false)?;
+            changes.set(self.snapshot(name), Some(target.raw.clone()))?;
+            self.available(name)?;
         } else {
             ensure!(
                 Auth::read(&self.snapshot(name))? == *target,
@@ -215,13 +216,160 @@ impl Store {
         }
         if let Some((previous, auth)) = old {
             validate(previous)?;
-            write(
-                &self.backups.join(format!("{previous}-backup.auth.json")),
-                &auth.raw,
-                true,
+            changes.set(self.backup(previous), Some(auth.raw.clone()))?;
+        }
+        changes.set(self.live.clone(), Some(target.raw.clone()))?;
+        changes.set(self.state.clone(), Some(format!("{name}\n").into_bytes()))?;
+        if self.pending(name, target) {
+            changes.set(self.marker(name), None)?;
+        }
+        self.check(old.map(|(_, auth)| auth))?;
+        changes.commit()
+    }
+
+    pub fn cache(&self, name: &str) -> PathBuf {
+        self.root.join("usage").join(format!("{name}.json"))
+    }
+    pub fn backup(&self, name: &str) -> PathBuf {
+        self.backups.join(format!("{name}-backup.auth.json"))
+    }
+    pub fn marker(&self, name: &str) -> PathBuf {
+        self.root.join("pending").join(name)
+    }
+    pub fn pending(&self, name: &str, auth: &Auth) -> bool {
+        fs::read_to_string(self.marker(name)).is_ok_and(|v| v == auth.fingerprint())
+    }
+    pub fn hidden(&self) -> bool {
+        self.root.join(".hide-email").exists()
+    }
+    pub fn toggle(&self) -> Result<()> {
+        let path = self.root.join(".hide-email");
+        if self.hidden() {
+            fs::remove_file(path)?;
+        } else {
+            write(&path, b"1", false)?;
+        }
+        Ok(())
+    }
+    pub fn check_profiles(&self, profiles: &Profiles) -> Result<()> {
+        ensure!(
+            self.profiles()? == *profiles,
+            "Profiles changed. Try again."
+        );
+        Ok(())
+    }
+    pub fn manage(&self, name: &str, to: Option<&str>, active: bool) -> Result<()> {
+        validate(name)?;
+        ensure!(self.snapshot(name).is_file(), "Unknown profile.");
+        ensure!(
+            !active || to.is_some(),
+            "Switch accounts before removing the active profile."
+        );
+        if let Some(dest) = to {
+            self.available(dest)?;
+        }
+        let mut changes = Changes::default();
+        for path in [Self::snapshot, Self::cache, Self::backup, Self::marker] {
+            let old = path(self, name);
+            if old.try_exists()? {
+                if let Some(dest) = to {
+                    let new = path(self, dest);
+                    ensure!(!new.try_exists()?, "Destination already has profile data.");
+                    changes.set(new, Some(fs::read(&old)?))?;
+                }
+                changes.set(old, None)?;
+            }
+        }
+        if active || self.recorded().as_deref() == Some(name) {
+            changes.set(
+                self.state.clone(),
+                to.map(|n| format!("{n}\n").into_bytes()),
             )?;
         }
-        write(&self.live, &target.raw, true)?;
-        self.record(name)
+        changes.commit()
+    }
+}
+
+// Capture all originals before the first write. Undo only files changed by this operation.
+#[derive(Default)]
+pub struct Changes(Vec<Change>);
+struct Change {
+    path: PathBuf,
+    before: Option<Vec<u8>>,
+    after: Option<Vec<u8>>,
+}
+impl Change {
+    fn apply(&self, reverse: bool) -> Result<()> {
+        let (before, after) = if reverse {
+            (&self.after, &self.before)
+        } else {
+            (&self.before, &self.after)
+        };
+        ensure!(
+            read_optional(&self.path)? == *before,
+            "A file changed during the operation."
+        );
+        match after {
+            Some(bytes) => write(&self.path, bytes, before.is_some()),
+            None if before.is_some() => Ok(fs::remove_file(&self.path)?),
+            None => Ok(()),
+        }
+    }
+}
+fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
+    ensure!(!path.is_symlink(), "Refusing to modify a symlink.");
+    Ok(path.try_exists()?.then(|| fs::read(path)).transpose()?)
+}
+impl Changes {
+    pub fn set(&mut self, path: PathBuf, after: Option<Vec<u8>>) -> Result<()> {
+        ensure!(
+            !self.0.iter().any(|change| change.path == path),
+            "Conflicting storage paths."
+        );
+        let before = read_optional(&path)?;
+        self.0.push(Change {
+            path,
+            before,
+            after,
+        });
+        Ok(())
+    }
+    pub fn commit(self) -> Result<()> {
+        for (i, c) in self.0.iter().enumerate() {
+            if let Err(err) = c.apply(false) {
+                let mut failed = false;
+                for prior in self.0[..i].iter().rev() {
+                    failed |= prior.apply(true).is_err();
+                }
+                ensure!(
+                    !failed,
+                    "Rollback incomplete. Inspect the profiles before retrying."
+                );
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn partial_transaction_rolls_back_without_overwriting_external_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("original");
+        let b = dir.path().join("new");
+        let c = dir.path().join("external");
+        fs::write(&a, "before").unwrap();
+        let mut changes = Changes::default();
+        for path in [&a, &b, &c] {
+            changes.set(path.clone(), Some(b"after".to_vec())).unwrap();
+        }
+        fs::write(&c, "external").unwrap();
+        assert!(changes.commit().is_err());
+        assert_eq!(fs::read(a).unwrap(), b"before");
+        assert!(!b.exists());
+        assert_eq!(fs::read(c).unwrap(), b"external");
     }
 }
