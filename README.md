@@ -2,6 +2,8 @@
 
 Switch between Codex accounts from a terminal menu. The menu uses the same saved accounts as `codex-account`.
 
+![Account menu with personal active, studio selected, and color-coded five-hour and weekly limits for three sample accounts](assets/screenshots/accounts.png)
+
 ## Install on Linux or macOS
 
 Run the same command on Linux (x86_64 or ARM64) and macOS (Intel or Apple Silicon).
@@ -61,22 +63,6 @@ Updating repeats the verified installation into `~/.local/bin`. Uninstall asks f
 
 ## Using the menu
 
-```text
-Codex accounts                    5h               Weekly           Plan
-
-› personal (current)              ████████░░ 82%   ██████░░░░ 64%   Plus
-  alex@example.com                ↻ 2h 14m         ↻ 3d 8h
-  work                            █░░░░░░░░░ 12%   ████░░░░░░ 38%   Team
-  alex@company.example            ↻ 10m            ↻ 5d 2h
-
-  Add account
-
-  Quit
-
-Usage limits · Updated just now
-↑↓ Enter  R All  Ctrl+R Selected  H Hide  E Edit  D Del  L Login  I Info  Esc
-```
-
 Use the arrow keys or j and k to move. Enter selects an item. On the current account, Enter leaves the menu open. Press Esc or q to quit. In a basic terminal, enter a number or press Enter to quit.
 
 | Key | Action |
@@ -88,6 +74,19 @@ Use the arrow keys or j and k to move. Enter selects an item. On the current acc
 | D | Remove an inactive profile and its local backup after confirmation |
 | L | Sign in again for the selected profile |
 | I | Inspect the selected profile and its cached limits |
+
+<details>
+<summary>See email masking, profile details, and account switching</summary>
+
+These screenshots use sample accounts and a simulated daemon restart.
+
+![Press H to hide email addresses and domains across all profiles](assets/screenshots/private.png)
+
+<img src="assets/screenshots/details.png" width="600" alt="Profile details for studio showing a masked email, the Pro plan, remaining limits, and reset times">
+
+![Switching to studio saves the current account and restarts the daemon](assets/screenshots/switch.png)
+
+</details>
 
 Letter shortcuts are case-insensitive. Profile names preserve case. Press Esc or submit an empty name to cancel editing.
 
