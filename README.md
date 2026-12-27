@@ -164,4 +164,4 @@ Run `sh tests/install.sh target/release/codex-acc` after building to exercise in
 
 Pushes to `main` and manual runs of the Release workflow build and test all four binaries. Each runner tests the menu and the installer using a temporary profile. Linux releases use static musl builds.
 
-To publish a release, push a tag matching the package version (for example, `v0.2.0`). After all four builds pass, GitHub Actions publishes the binaries and a shared `checksums.txt` manifest.
+To publish a release, push a tag matching the package version (for example, `v0.2.1`). After all four builds pass, GitHub Actions publishes the binaries and a shared `checksums.txt` manifest.
