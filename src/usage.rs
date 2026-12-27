@@ -155,8 +155,7 @@ fn fetch(
         .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in(&store.root)?;
     let temp = dir.path().join("auth.json");
-    let preferred =
-        active.filter(|a| a.refreshed >= original.refreshed && !store.pending(name, original));
+    let preferred = active.filter(|a| store.prefer_live(name, original, a));
     let use_live = preferred.is_some() && store.live == store.home.join("auth.json");
     let home = if let Some(current) = preferred.filter(|_| use_live) {
         store.check(Some(current))?;
@@ -189,7 +188,12 @@ fn fetch(
         Auth::read(&store.snapshot(name))? == *original,
         "Profile changed"
     );
-    if after.refreshed > original.refreshed {
+    // A temp home may be the only copy of a rotated token. Equal timestamps
+    // (including two missing timestamps) do not rule out a rotation.
+    let rotated = ["access_token", "refresh_token"]
+        .iter()
+        .any(|key| after.data["tokens"][key] != original.data["tokens"][key]);
+    if after.refreshed > original.refreshed || (after.refreshed == original.refreshed && rotated) {
         store::write(&store.snapshot(name), &after.raw, true)?;
     }
     Usage::parse(&response?)

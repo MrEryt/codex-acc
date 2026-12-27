@@ -53,6 +53,10 @@ if [ "$1" = app-server ] && [ "$2" != daemon ]; then
     case "$line" in
       *account/rateLimits/read*)
         echo usage >> "$HOME/log"
+        if [ -f "$HOME/rotate" ]; then
+            read -r rotated < "$HOME/rotate"
+            printf %s "$rotated" > "$CODEX_HOME/auth.json"
+        fi
         if [ -f "$HOME/hang" ]; then
             read -r line
         elif [ -f "$HOME/refuse" ]; then
@@ -350,7 +354,10 @@ fn rename_current_and_delete_only_inactive() {
     f.invoke(&["rename", "work", "office"], "", None);
     assert!(f.saved("office-backup").exists() && !f.saved("work-backup").exists());
     assert_eq!(f.invoke(&["current"], "", None), "office\n");
-    f.invoke(&["remove", "office"], "y\n", None);
+    assert!(
+        f.invoke(&["remove", "office"], "", Some(("TEST", "1")))
+            .contains("Switch accounts")
+    );
     assert!(f.saved("office").exists());
     fs::write(f.saved("other"), auth("other", "token")).unwrap();
     f.invoke(&["remove", "other"], "n\n", None);
@@ -636,4 +643,170 @@ fn ctrl_r_refreshes_only_the_highlighted_profile() {
     assert!(child.wait().unwrap().success());
     assert_eq!(fs::read_to_string(&f.log).unwrap().lines().count(), 5);
     assert_eq!(f.invoke(&["current"], "", None), "work\n");
+}
+
+fn dated(token: &str, day: u8) -> String {
+    let mut data: serde_json::Value = serde_json::from_str(&auth("first", token)).unwrap();
+    data["last_refresh"] = format!("2026-01-{day:02}T00:00:00Z").into();
+    data["tokens"]["refresh_token"] = format!("refresh-{token}").into();
+    data.to_string()
+}
+
+#[test]
+fn cli_switch_preserves_rotated_credentials() {
+    let f = Fixture::new();
+    f.first();
+    fs::write(f.saved("work"), dated("old", 1)).unwrap();
+    fs::write(&f.live, dated("fresh", 2)).unwrap();
+    fs::write(f.saved("home"), auth("other", "home")).unwrap();
+    f.invoke(&["switch", "home"], "", None);
+    assert_eq!(
+        fs::read_to_string(f.saved("work")).unwrap(),
+        dated("fresh", 2)
+    );
+    f.invoke(&["work"], "", None);
+    assert_eq!(fs::read_to_string(&f.live).unwrap(), dated("fresh", 2));
+    f.invoke(&["home"], "", None);
+    assert_eq!(
+        fs::read_to_string(f.saved("work-backup")).unwrap(),
+        dated("fresh", 2)
+    );
+    assert!(!f.log.exists());
+}
+
+#[test]
+fn switch_activates_newer_saved_credentials() {
+    let f = Fixture::new();
+    f.first();
+    fs::write(f.saved("work"), dated("new", 2)).unwrap();
+    fs::write(&f.live, dated("old", 1)).unwrap();
+    f.invoke(&["switch", "work"], "", None);
+    assert_eq!(fs::read_to_string(&f.live).unwrap(), dated("new", 2));
+    assert_eq!(
+        fs::read_to_string(f.saved("work-backup")).unwrap(),
+        dated("old", 1)
+    );
+    fs::write(&f.live, dated("latest", 3)).unwrap();
+    f.invoke(&["switch", "work"], "", None);
+    assert_eq!(fs::read_to_string(&f.live).unwrap(), dated("latest", 3));
+}
+
+#[test]
+fn import_keep_both_preserves_refreshed_active_session() {
+    let f = Fixture::new();
+    f.first();
+    fs::write(&f.live, dated("fresh", 3)).unwrap();
+    let file = archive(&f, &[("home", "first", "other")]);
+    f.invoke(&["import", &file], "3\nn\n", None);
+    assert_eq!(
+        fs::read_to_string(f.saved("work")).unwrap(),
+        auth("first", "initial")
+    );
+    assert!(!f.saved("home").exists());
+    f.invoke(&["import", &file], "3\ny\n", None);
+    assert_eq!(f.invoke(&["current"], "", None), "work\n");
+    f.invoke(&["switch", "home"], "", None);
+    assert_eq!(fs::read_to_string(&f.live).unwrap(), auth("first", "other"));
+    f.invoke(&["work"], "", None);
+    assert_eq!(fs::read_to_string(&f.live).unwrap(), dated("fresh", 3));
+}
+
+#[test]
+fn import_keep_both_cannot_overwrite_pending_session() {
+    let f = Fixture::new();
+    f.first();
+    let file = archive(&f, &[("work", "first", "pending")]);
+    f.invoke(&["import", &file], "2\ny\n", None);
+    let file = archive(&f, &[("home", "first", "other")]);
+    assert!(
+        f.invoke(&["import", &file], "3\n", Some(("TEST", "1")))
+            .contains("ambiguous")
+    );
+    assert!(!f.saved("home").exists());
+    f.invoke(&["switch", "work"], "", None);
+    assert_eq!(
+        fs::read_to_string(&f.live).unwrap(),
+        auth("first", "pending")
+    );
+}
+
+#[test]
+fn usage_all_skips_api_keys() {
+    let f = Fixture::new();
+    f.first();
+    fs::write(f.saved("api"), r#"{"OPENAI_API_KEY":"fake"}"#).unwrap();
+    let out = f.invoke(&["usage", "--all"], "", None);
+    assert!(out.contains("N/A") && out.contains("82% left"));
+    assert_eq!(fs::read_to_string(&f.log).unwrap(), "usage\n");
+    f.invoke(&["usage", "api"], "", Some(("TEST", "1")));
+}
+
+#[test]
+fn refresh_preserves_rotated_tokens_even_on_rpc_failure() {
+    let f = Fixture::new();
+    f.first();
+    let rotate = f.root.path().join("rotate");
+    fs::write(f.saved("home"), auth("other", "old")).unwrap();
+    fs::write(&rotate, format!("{}\n", auth("other", "new"))).unwrap();
+    f.invoke(&["usage", "home"], "", None);
+    assert_eq!(
+        fs::read_to_string(f.saved("home")).unwrap(),
+        auth("other", "new")
+    );
+    fs::write(f.root.path().join("refuse"), "").unwrap();
+    fs::write(&rotate, format!("{}\n", auth("other", "latest"))).unwrap();
+    f.invoke(&["usage", "home"], "", Some(("TEST", "1")));
+    assert_eq!(
+        fs::read_to_string(f.saved("home")).unwrap(),
+        auth("other", "latest")
+    );
+    fs::write(&rotate, format!("{}\n", auth("wrong", "foreign"))).unwrap();
+    f.invoke(&["usage", "home"], "", Some(("TEST", "1")));
+    assert_eq!(
+        fs::read_to_string(f.saved("home")).unwrap(),
+        auth("other", "latest")
+    );
+    assert_eq!(
+        fs::read_to_string(&f.live).unwrap(),
+        auth("first", "initial")
+    );
+}
+
+#[test]
+fn corrupted_profile_does_not_block_healthy_profiles() {
+    let f = Fixture::new();
+    f.first();
+    fs::write(f.saved("bad"), "{").unwrap();
+    let root = f.home.join(".codex-account");
+    let metadata = [root.join("usage/bad.json"), root.join("pending/bad")];
+    for path in &metadata {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "old").unwrap();
+    }
+    fs::write(f.saved("bad-backup"), auth("other", "recover")).unwrap();
+    fs::write(f.saved("home"), auth("second", "home")).unwrap();
+    let out = f.invoke(&["list"], "", None);
+    assert!(out.contains("cannot load profile 'bad'") && out.contains("* work"));
+    assert!(f.menu("\n").contains("unreadable"));
+    f.invoke(&["switch", "home"], "", None);
+    f.invoke(&["rename", "work", "BAD"], "", Some(("TEST", "1")));
+    let file = archive(&f, &[("bad", "third", "imported")]);
+    f.invoke(&["import", &file], "y\n", None);
+    assert!(f.saved("bad-2").exists());
+    f.invoke(&["remove", "bad"], "n\n", None);
+    assert_eq!(fs::read_to_string(f.saved("bad")).unwrap(), "{");
+    f.invoke(&["remove", "bad"], "y\n", None);
+    assert!(!f.saved("bad").exists());
+    assert!(metadata.iter().all(|path| !path.exists()));
+    f.invoke(&["save", "bad"], "", Some(("TEST", "1")));
+    fs::write(&f.live, auth("new", "session")).unwrap();
+    f.invoke(&["save", "bad"], "", None);
+    assert_eq!(
+        fs::read_to_string(f.saved("bad")).unwrap(),
+        auth("new", "session")
+    );
+    assert_eq!(
+        fs::read_to_string(f.saved("bad-backup")).unwrap(),
+        auth("other", "recover")
+    );
 }

@@ -107,8 +107,7 @@ fn activate(
             );
         }
     }
-    let pending = store.pending(name, target);
-    if current == Some(name) && !pending {
+    if current == Some(name) && live.is_some_and(|a| store.prefer_live(name, target, a)) {
         println!("Account '{name}' is already active.");
         return Ok(());
     }
@@ -119,20 +118,17 @@ fn activate(
     let old = current.zip(live);
     store.check(live)?;
     store.check_profiles(saved)?;
-    if interactive && let Some((prev, auth)) = old {
-        let original = &saved[prev];
-        if store.pending(prev, original) || original.refreshed > auth.refreshed {
-            println!(
-                "Keeping the saved credentials for {prev}. The active session will be backed up."
-            );
-        } else {
-            store.save(prev, auth, true)?;
-            println!("✓ Current account saved");
-        }
-    }
-    store.check(live)?;
-    store.switch(name, target, old, new)?;
+    store.switch(name, target, old.map(|(n, a)| (n, a, &saved[n])), new)?;
     if interactive {
+        if let Some((prev, auth)) = old {
+            if store.prefer_live(prev, &saved[prev], auth) && prev != name {
+                println!("✓ Current account saved");
+            } else {
+                println!(
+                    "Kept the saved credentials for {prev}. The previous session was backed up."
+                );
+            }
+        }
         restart(store, name, target)
     } else {
         println!("Switched to '{name}'.\nRestart Codex if it is already running.");
@@ -146,8 +142,7 @@ fn remove(store: &Store, saved: &Profiles, live: Option<&Auth>, name: &str) -> R
         a.find(saved)
             .map_or_else(|| a.matches(&saved[name]), |n| n == name)
     }) {
-        println!("Switch accounts before removing an active or ambiguous profile.");
-        return Ok(());
+        bail!("Switch accounts before removing an active or ambiguous profile.");
     }
     if ui::confirm(&format!("Delete local profile '{name}' and its backup?"))? {
         store.check(live)?;
@@ -158,20 +153,44 @@ fn remove(store: &Store, saved: &Profiles, live: Option<&Auth>, name: &str) -> R
     Ok(())
 }
 
+fn remove_invalid(store: &Store, live: Option<&Auth>, name: &str) -> Result<()> {
+    ensure!(
+        live.is_none() || store.recorded().as_deref() != Some(name),
+        "Switch accounts before removing the recorded profile."
+    );
+    let changes = store.prepare_invalid_removal(name)?;
+    if ui::confirm(&format!(
+        "Delete unreadable profile '{name}' and keep its backup?"
+    ))? {
+        store.check(live)?;
+        changes.commit()?;
+        println!("Removed {name}.");
+    }
+    Ok(())
+}
+
 fn menu(store: &Store) -> Result<()> {
     let mut focus = 0;
     loop {
         let live = store.live()?;
-        let saved = store.profiles()?;
+        let (saved, invalid) = store.scan()?;
         let current = live.as_ref().and_then(|a| a.find(&saved));
         if let Some(auth) = &live
             && saved.is_empty()
+            && invalid.is_empty()
         {
             store.check(Some(auth))?;
             store.save("default", auth, false)?;
             continue;
         }
-        let action = ui::choose(store, &saved, current, live.as_ref(), &mut focus)?;
+        let action = ui::choose(
+            store,
+            &saved,
+            current,
+            live.as_ref(),
+            &mut focus,
+            invalid.len(),
+        )?;
         if action == Action::Quit {
             return Ok(());
         }
@@ -278,7 +297,10 @@ fn run() -> Result<()> {
     }
     let live = store.live()?;
     let live = live.as_ref();
-    let saved = store.profiles()?;
+    let (saved, invalid) = store.scan()?;
+    for name in &invalid {
+        eprintln!("Warning: cannot load profile '{name}'. Check its credentials file.");
+    }
     let current = live.and_then(|a| a.find(&saved));
     let recorded = store.recorded();
     let arg = || {
@@ -311,7 +333,11 @@ fn run() -> Result<()> {
         }
         "remove" => {
             ensure!(args.len() == 2, "Usage: codex-acc remove NAME");
-            remove(&store, &saved, live, arg()?)?;
+            if invalid.contains(arg()?) {
+                remove_invalid(&store, live, arg()?)?;
+            } else {
+                remove(&store, &saved, live, arg()?)?;
+            }
         }
         "add" | "login" => {
             let name = arg()?;
@@ -395,7 +421,7 @@ fn run() -> Result<()> {
                 );
                 if a.api {
                     println!("Usage limits · N/A for API keys");
-                    failed = true;
+                    failed |= only.is_some();
                     continue;
                 }
                 println!(

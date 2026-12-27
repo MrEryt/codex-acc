@@ -2,7 +2,7 @@ pub use crate::auth::Auth;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     fs::{self, File},
     io::Write,
@@ -124,18 +124,39 @@ impl Store {
         Ok(())
     }
 
-    pub fn profiles(&self) -> Result<Profiles> {
-        let mut profiles = Profiles::new();
+    pub fn names(&self) -> Result<BTreeSet<String>> {
+        let mut names = BTreeSet::new();
         for entry in fs::read_dir(&self.accounts)? {
             let entry = entry?;
             let filename = entry.file_name();
             if let Some(name) = filename.to_str().and_then(|s| s.strip_suffix(".auth.json"))
                 && validate(name).is_ok()
             {
-                profiles.insert(name.into(), Auth::read(&entry.path())?);
+                names.insert(name.into());
             }
         }
-        Ok(profiles)
+        Ok(names)
+    }
+
+    pub fn scan(&self) -> Result<(Profiles, BTreeSet<String>)> {
+        let mut profiles = Profiles::new();
+        let mut invalid = BTreeSet::new();
+        for name in self.names()? {
+            let path = self.snapshot(&name);
+            match Auth::read(&path) {
+                Ok(auth) => {
+                    profiles.insert(name, auth);
+                }
+                Err(_) => {
+                    invalid.insert(name);
+                }
+            }
+        }
+        Ok((profiles, invalid))
+    }
+
+    pub fn profiles(&self) -> Result<Profiles> {
+        Ok(self.scan()?.0)
     }
 
     pub fn snapshot(&self, name: &str) -> PathBuf {
@@ -146,10 +167,7 @@ impl Store {
         validate(name)?;
         ensure!(
             !self.snapshot(name).try_exists()?
-                && !self
-                    .profiles()?
-                    .keys()
-                    .any(|n| n.eq_ignore_ascii_case(name)),
+                && !self.names()?.iter().any(|n| n.eq_ignore_ascii_case(name)),
             "That name is already taken."
         );
         Ok(())
@@ -200,7 +218,7 @@ impl Store {
         &self,
         name: &str,
         target: &Auth,
-        old: Option<(&str, &Auth)>,
+        old: Option<(&str, &Auth, &Auth)>,
         new: bool,
     ) -> Result<()> {
         validate(name)?;
@@ -214,8 +232,16 @@ impl Store {
                 "The selected profile changed. Retry."
             );
         }
-        if let Some((previous, auth)) = old {
+        if let Some((previous, auth, saved)) = old {
             validate(previous)?;
+            if previous != name && auth != saved && self.prefer_live(previous, saved, auth) {
+                let snapshot = self.snapshot(previous);
+                changes.set(snapshot.clone(), Some(auth.raw.clone()))?;
+                ensure!(
+                    Auth::read(&snapshot)? == *saved,
+                    "Previous profile changed."
+                );
+            }
             changes.set(self.backup(previous), Some(auth.raw.clone()))?;
         }
         changes.set(self.live.clone(), Some(target.raw.clone()))?;
@@ -223,7 +249,7 @@ impl Store {
         if self.pending(name, target) {
             changes.set(self.marker(name), None)?;
         }
-        self.check(old.map(|(_, auth)| auth))?;
+        self.check(old.map(|(_, auth, _)| auth))?;
         changes.commit()
     }
 
@@ -235,6 +261,10 @@ impl Store {
     }
     pub fn marker(&self, name: &str) -> PathBuf {
         self.root.join("pending").join(name)
+    }
+    // Call only after linking the live session to a unique profile.
+    pub fn prefer_live(&self, name: &str, saved: &Auth, live: &Auth) -> bool {
+        live.refreshed >= saved.refreshed && !self.pending(name, saved)
     }
     pub fn pending(&self, name: &str, auth: &Auth) -> bool {
         fs::read_to_string(self.marker(name)).is_ok_and(|v| v == auth.fingerprint())
@@ -258,6 +288,24 @@ impl Store {
         );
         Ok(())
     }
+    // A backup may be the only readable copy. Keep it for manual recovery.
+    pub fn prepare_invalid_removal(&self, name: &str) -> Result<Changes> {
+        validate(name)?;
+        let mut changes = Changes::default();
+        let path = self.snapshot(name);
+        changes.set(path.clone(), None)?;
+        ensure!(
+            Auth::parse(fs::read(path)?).is_err(),
+            "Profile changed. Retry."
+        );
+        changes.set(self.cache(name), None)?;
+        changes.set(self.marker(name), None)?;
+        if self.recorded().as_deref() == Some(name) {
+            changes.set(self.state.clone(), None)?;
+        }
+        Ok(changes)
+    }
+
     pub fn manage(&self, name: &str, to: Option<&str>, active: bool) -> Result<()> {
         validate(name)?;
         ensure!(self.snapshot(name).is_file(), "Unknown profile.");

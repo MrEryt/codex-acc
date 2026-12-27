@@ -54,11 +54,7 @@ pub fn export(store: &Store, saved: &Profiles, live: Option<&Auth>, args: &[Stri
     for (name, auth) in saved {
         if which == "--all" || which == name {
             let selected = live
-                .filter(|a| {
-                    current == Some(name)
-                        && !store.pending(name, auth)
-                        && a.refreshed >= auth.refreshed
-                })
+                .filter(|a| current == Some(name) && store.prefer_live(name, auth, a))
                 .unwrap_or(auth);
             profiles.push(Entry {
                 name: name.clone(),
@@ -110,8 +106,8 @@ fn read(path: &Path) -> Result<Vec<(String, Auth)>> {
         .collect()
 }
 
-fn free_name(base: &str, planned: &Profiles, reserved: &HashSet<String>) -> String {
-    let used = |name: &str| planned.keys().any(|n| n.eq_ignore_ascii_case(name));
+fn free_name(base: &str, occupied: &HashSet<String>, reserved: &HashSet<String>) -> String {
+    let used = |name: &str| occupied.contains(&name.to_ascii_lowercase());
     if !used(base) {
         return base.into();
     }
@@ -137,21 +133,31 @@ pub fn import(store: &Store, saved: &Profiles, live: Option<&Auth>, file: &str) 
         .iter()
         .map(|(n, _)| n.to_ascii_lowercase())
         .collect();
+    let mut occupied: HashSet<_> = store
+        .names()?
+        .iter()
+        .map(|n| n.to_ascii_lowercase())
+        .collect();
     let mut plan = saved.clone();
     let mut current = live.and_then(|a| a.find(saved)).map(String::from);
     if let Some(auth) = live
         && current.is_none()
     {
-        let name = if saved.is_empty() {
+        let name = if occupied.is_empty() {
             "default".to_owned()
         } else {
             let name = prompt("Name for the unsaved current session (Enter to cancel)")?;
             if name.is_empty() {
                 return Ok(());
             }
-            store.available(&name)?;
+            store::validate(&name)?;
+            ensure!(
+                !occupied.contains(&name.to_ascii_lowercase()),
+                "That name is already taken."
+            );
             name
         };
+        occupied.insert(name.to_ascii_lowercase());
         plan.insert(name.clone(), auth.clone());
         current = Some(name);
     }
@@ -213,7 +219,17 @@ pub fn import(store: &Store, saved: &Profiles, live: Option<&Auth>, file: &str) 
                     plan.insert(existing, auth);
                     continue;
                 }
-                "3" => {}
+                "3" => {
+                    // A second login makes identity alone ambiguous after token rotation.
+                    if let (Some(n), Some(active)) = (&current, live)
+                        && auth.matches(active)
+                        && let Some(original) = saved.get(n)
+                        && plan[n] == *original
+                        && store.prefer_live(n, original, active)
+                    {
+                        plan.insert(n.clone(), active.clone());
+                    }
+                }
                 _ => return Ok(()),
             }
         } else if !auth.known()
@@ -222,11 +238,18 @@ pub fn import(store: &Store, saved: &Profiles, live: Option<&Auth>, file: &str) 
             skipped += 1;
             continue;
         }
-        let dest = free_name(&name, &plan, &reserved);
+        let dest = free_name(&name, &occupied, &reserved);
+        occupied.insert(dest.to_ascii_lowercase());
         if dest != name {
             println!("  {name} → {dest} (name in use)")
         }
         plan.insert(dest, auth);
+    }
+    if let (Some(active), Some(n)) = (live, &current) {
+        ensure!(
+            active.find(&plan) == Some(n.as_str()),
+            "Import would make the active session ambiguous. Switch to another account before importing."
+        );
     }
     let mut changes = Changes::default();
     let (mut added, mut updated) = (0, 0);
@@ -241,7 +264,10 @@ pub fn import(store: &Store, saved: &Profiles, live: Option<&Auth>, file: &str) 
         } else {
             added += 1;
             println!("+ {name}  New profile");
-            store.available(name)?;
+            ensure!(
+                !store.snapshot(name).try_exists()?,
+                "Profile appeared during import."
+            );
         }
         changes.set(store.snapshot(name), Some(auth.raw.clone()))?;
         changes.set(store.cache(name), None)?;

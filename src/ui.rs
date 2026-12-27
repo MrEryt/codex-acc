@@ -92,7 +92,18 @@ impl Drop for Terminal {
 }
 
 fn clip(text: &str, width: usize) -> String {
-    text.chars().take(width).collect()
+    use unicode_width::UnicodeWidthChar;
+    let mut remaining = width;
+    text.chars()
+        .take_while(|c| {
+            let cells = c.width().unwrap_or(0);
+            if cells > remaining {
+                return false;
+            }
+            remaining -= cells;
+            true
+        })
+        .collect()
 }
 
 pub fn prompt(label: &str) -> Result<String> {
@@ -174,6 +185,7 @@ pub fn choose<'a>(
     current: Option<&str>,
     live: Option<&Auth>,
     focus: &mut usize,
+    invalid: usize,
 ) -> Result<Action<'a>> {
     let unsaved = live.is_some() && current.is_none();
     let title = if unsaved {
@@ -181,6 +193,7 @@ pub fn choose<'a>(
     } else {
         "Codex accounts"
     };
+    let warning = format!("{invalid} unreadable profile(s). Run codex-acc list for names.");
     let add = if unsaved {
         "Save current session"
     } else if profiles.is_empty() {
@@ -210,6 +223,9 @@ pub fn choose<'a>(
 
     let Some(term) = Terminal::open()? else {
         println!("{title}\n");
+        if invalid > 0 {
+            eprintln!("{warning}");
+        }
         let mut options = vec![];
         for (label, action) in rows {
             if let Some(action) = action {
@@ -246,7 +262,7 @@ pub fn choose<'a>(
         .collect();
     let mut batch = Batch::default();
     let mut details = false;
-    let mut notice = None;
+    let mut notice = (invalid > 0).then_some(warning);
     loop {
         batch.poll(store, &mut results)?;
         let progress = batch.progress();
@@ -583,6 +599,13 @@ pub fn name(store: &Store) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clips_by_terminal_width() {
+        assert_eq!(clip("a界b", 2), "a");
+        assert_eq!(clip("a界b", 3), "a界");
+        assert_eq!(clip("e\u{301}b", 1), "e\u{301}");
+    }
+
     #[test]
     fn thresholds() {
         for (n, c) in [

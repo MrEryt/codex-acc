@@ -98,7 +98,7 @@ Letter shortcuts are case-insensitive. Profile names preserve case. Press Esc or
 
 The menu reads local data on startup. Only **R**, **Ctrl+R**, and the **usage** command request fresh limits. The switcher queries up to three profiles concurrently through Codex App Server, with a 25-second timeout per request. Inactive profiles use isolated temporary directories. The CLI may refresh tokens during a request.
 
-Each bar shows the remaining percentage. Green means at least 50%, yellow means 20–49%, and red means below 20%. The second line shows the time until each reset. A dash means no data for that window. API keys have no ChatGPT subscription limits here.
+Each bar shows the remaining percentage. Green means at least 50%, yellow means 20–49%, and red means below 20%. The second line shows the time until each reset. A dash means no data for that window. API keys have no ChatGPT subscription limits here. `usage --all` skips them without reporting a failure. Requesting limits for an individual API key returns a nonzero exit code.
 
 The status line describes the selected profile. After 15 minutes a warning suggests pressing Ctrl+R to refresh just that profile. When a reset passes, refresh manually to get the new allowance. A failed refresh preserves the last successful data. If you see **Login required**, press L to sign in again.
 
@@ -119,7 +119,7 @@ codex-acc rename default personal
 codex-acc remove office
 ```
 
-These are independent examples. `list --json` and `show` read local metadata and cached limits, honor email masking, and omit credentials. `save` refuses to overwrite a different account. `switch NAME` and its shorthand `NAME` do not restart the daemon. Use the explicit form for names that overlap with commands. `--device-auth` is optional for both login commands. Adding a profile or renewing the active login restarts the daemon.
+These are independent examples. `list --json` and `show` read local metadata and cached limits, honor email masking, and omit credentials. `save` refuses to overwrite a different account. `switch NAME` and its shorthand `NAME` save the outgoing session with the same freshness checks as the menu and skip the daemon restart. Switching to the current name restores its saved copy if it is newer or awaiting activation after import. Attempting to remove an active profile returns a nonzero exit code. Use the explicit form for names that overlap with commands. `--device-auth` is optional for both login commands. Adding a profile or renewing the active login restarts the daemon.
 
 ## Transfer profiles between computers
 
@@ -135,11 +135,13 @@ Transfer is available only through the CLI. Export asks for confirmation, writes
 
 Import validates the entire archive (up to 16 MiB) and previews the changes. Canceling leaves all profiles unchanged. The importer skips identical credentials and adds a numeric suffix to conflicting names. For different logins belonging to the same user and workspace, keep the local copy, replace it, or save both under separate names. Token refreshes can also produce different credentials for one session.
 
-Import leaves the active login unchanged. If you replace its saved copy, use `codex-acc switch NAME` to activate that copy explicitly. An unsaved first login is included as `default` in the preview. If a write fails, the importer attempts to restore the previous files.
+Import leaves the active login unchanged. When you keep both logins, the preview may include an update to the local profile to preserve refreshed tokens. If the switcher cannot identify the active login in the resulting profiles, it stops before writing any changes. If you replace its saved copy, use `codex-acc switch NAME` to activate that copy explicitly. An unsaved first login is included as `default` in the preview. If a write fails, the importer attempts to restore the previous files.
 
 ## Local data
 
 Profiles and backups in `~/.codex/.codex-account/accounts/` contain secrets. The switcher stores usage data and the email preference separately under `~/.codex/.codex-account/`. It reads local token claims for display and matching only. Avoid simultaneous login or switching from other tools. This program's lock cannot prevent the Codex CLI from changing credentials independently.
+
+If a saved profile cannot be loaded, the menu warns you and keeps the remaining profiles available. Run `codex-acc list` to see the affected names. These names stay reserved and exports skip unreadable entries. Check the file and its backup before using `codex-acc remove NAME`. For a malformed profile, removal keeps the backup and clears the profile, cached limits, and pending import marker. Recover the backup before reusing the name.
 
 ## Build and test
 
